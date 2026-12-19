@@ -5,16 +5,9 @@
 
 Lightweight, zero-dependency and stupid SMSc (SMS center) simulator. Speaks
 a small subset of SMPP 3.4, enough to develop and test SMPP clients without
-a real carrier connection.
-
-> **This is a fork of [ukarim/smscsim](https://github.com/ukarim/smscsim)**,
-> maintained by [@legaress](https://github.com/legaress). Upstream is still
-> active (not abandoned) -- this fork exists for a few concrete additions
-> listed below, some of which may get upstreamed as PRs over time (see
-> [CHANGELOG.md](./CHANGELOG.md) for the full list). All credit for the
-> original design and implementation goes to
-> [ukarim](https://github.com/ukarim); see [LICENSE](./LICENSE) for the
-> full (MIT) attribution.
+a real carrier connection. A fork of
+[ukarim/smscsim](https://github.com/ukarim/smscsim) -- see
+[History and attribution](#history-and-attribution) below for the backstory.
 
 ## Table of contents
 
@@ -25,6 +18,7 @@ a real carrier connection.
 - [Configuration](#configuration)
 - [Development](#development)
 - [Contributing](#contributing)
+- [History and attribution](#history-and-attribution)
 - [License](#license)
 
 ## What's different in this fork
@@ -166,6 +160,17 @@ Issues and pull requests are welcome -- see [CONTRIBUTING.md](./CONTRIBUTING.md)
 for how to propose a change, and [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md)
 for the community standards that apply. Security issues should be reported
 privately -- see [SECURITY.md](./SECURITY.md).
+
+## History and attribution
+
+This project started as a fork of [ukarim/smscsim](https://github.com/ukarim/smscsim),
+now maintained by [@legaress](https://github.com/legaress). Upstream is
+still active (not abandoned) as of this writing; some of the changes here
+may get proposed back as PRs over time -- see [CHANGELOG.md](./CHANGELOG.md)
+for the full list of what's changed since the fork point. The original
+design and implementation are ukarim's; see [LICENSE](./LICENSE) for the
+full (MIT) attribution, which is kept regardless of how far this fork
+diverges.
 
 ## License
 
