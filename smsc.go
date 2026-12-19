@@ -59,12 +59,12 @@ const (
 )
 
 type Session struct {
-	SystemId  string
+	SystemID  string
 	Conn      net.Conn
 	ReceiveMo bool
 }
 
-type Tlv struct {
+type TLV struct {
 	Tag   int
 	Len   int
 	Value []byte
@@ -141,7 +141,7 @@ func (smsc *Smsc) BoundSystemIds() []string {
 	var systemIds []string
 	smsc.Sessions.Range(func(key, value any) bool {
 		sess := value.(Session)
-		systemId := sess.SystemId
+		systemId := sess.SystemID
 		systemIds = append(systemIds, systemId)
 		return true
 	})
@@ -152,7 +152,7 @@ func (smsc *Smsc) SendMoMessage(sender, recipient, message, systemId string) err
 	var session *Session = nil
 	smsc.Sessions.Range(func(key, value any) bool {
 		sess := value.(Session)
-		if systemId == sess.SystemId {
+		if systemId == sess.SystemID {
 			session = &sess
 			return false
 		}
@@ -174,7 +174,7 @@ func (smsc *Smsc) SendMoMessage(sender, recipient, message, systemId string) err
 	if len(udhParts) > 1 {
 		esmClass = 0x40
 	}
-	var tlvs []Tlv
+	var tlvs []TLV
 	for i := range udhParts {
 		pdu := deliverSmPDU(sender, recipient, udhParts[i], CODING_UCS2, newSeqNum(), esmClass, tlvs)
 		if _, err := session.Conn.Write(pdu); err != nil {
@@ -389,7 +389,7 @@ func handleSmppConnection(smsc *Smsc, conn net.Conn) {
 				outboxMsg := &SentMessage{
 					ID:           msgId,
 					Time:         time.Now(),
-					SystemId:     systemId,
+					SystemID:     systemId,
 					Source:       srcAddr,
 					Dest:         destAddr,
 					Text:         msgText,
@@ -510,23 +510,23 @@ func deliveryReceiptPDU(src, dst, msgId string, submitDate, doneDate time.Time, 
 		msgState = []byte{5}
 	}
 	deliveryReceipt := fmt.Sprintf(dlrFmt, msgId, sbtDateFrmt, doneDateFrmt)
-	var tlvs []Tlv
+	var tlvs []TLV
 
 	// receipted_msg_id TLV
 	var rcptMsgIdBuf bytes.Buffer
 	rcptMsgIdBuf.WriteString(msgId)
 	rcptMsgIdBuf.WriteByte(0) // null terminator
-	receiptMsgId := Tlv{TLV_RECEIPTED_MSG_ID, rcptMsgIdBuf.Len(), rcptMsgIdBuf.Bytes()}
+	receiptMsgId := TLV{TLV_RECEIPTED_MSG_ID, rcptMsgIdBuf.Len(), rcptMsgIdBuf.Bytes()}
 	tlvs = append(tlvs, receiptMsgId)
 
 	// message_state TLV
-	msgStateTlv := Tlv{TLV_MESSAGE_STATE, 1, msgState}
+	msgStateTlv := TLV{TLV_MESSAGE_STATE, 1, msgState}
 	tlvs = append(tlvs, msgStateTlv)
 
 	return deliverSmPDU(src, dst, []byte(deliveryReceipt), CODING_DEFAULT, newSeqNum(), 0x04, tlvs)
 }
 
-func deliverSmPDU(sender, recipient string, shortMessage []byte, coding byte, seqNum int, esmClass byte, tlvs []Tlv) []byte {
+func deliverSmPDU(sender, recipient string, shortMessage []byte, coding byte, seqNum int, esmClass byte, tlvs []TLV) []byte {
 	// header without cmd_len
 	header := make([]byte, 12)
 	binary.BigEndian.PutUint32(header[0:], uint32(DELIVER_SM))

@@ -11,7 +11,7 @@ import (
 type SentMessage struct {
 	ID           string     `json:"id"`
 	Time         time.Time  `json:"time"`
-	SystemId     string     `json:"system_id"`
+	SystemID     string     `json:"system_id"`
 	Source       string     `json:"source"`
 	Dest         string     `json:"dest"`
 	Text         string     `json:"text"`
