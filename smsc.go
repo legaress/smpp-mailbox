@@ -10,6 +10,7 @@ import (
 	"math/rand"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -73,6 +74,12 @@ type Smsc struct {
 	Sessions      sync.Map
 	FailedSubmits bool
 
+	// Outbox captures every submit_sm this Smsc has handled, for the web
+	// UI's "sent messages" view (and /api/messages for scripted tests) --
+	// the SMPP client's point of view is otherwise invisible once an SMSC
+	// accepts a submit, same gap Mailpit fills for outgoing SMTP mail.
+	Outbox *Outbox
+
 	// DLRDelay is how long to wait before sending a requested delivery
 	// receipt. Zero means the default (2 seconds, same as before this
 	// field existed) -- a caller embedding Smsc in a fast-running test
@@ -84,11 +91,11 @@ type Smsc struct {
 	// submit_sm PDUs this Smsc has seen, used by FailedSubmits instead of
 	// the incoming PDU's own sequence_number (see FailedSubmits' doc
 	// comment for why).
-	submitCount int32
+	submitCount atomic.Int32
 }
 
 func NewSmsc(failedSubmits bool) *Smsc {
-	return &Smsc{Sessions: sync.Map{}, FailedSubmits: failedSubmits, DLRDelay: 2 * time.Second}
+	return &Smsc{Sessions: sync.Map{}, FailedSubmits: failedSubmits, DLRDelay: 2 * time.Second, Outbox: NewOutbox()}
 }
 
 // Listen opens addr (e.g. ":2775", or "127.0.0.1:0" for an OS-assigned
@@ -218,12 +225,12 @@ func handleSmppConnection(smsc *Smsc, conn net.Conn) {
 				}
 
 				// find first null terminator
-				idx := bytes.IndexByte(pduBody, byte(0))
-				if idx == -1 {
+				sysIdBytes, _, found := bytes.Cut(pduBody, []byte{0})
+				if !found {
 					log.Printf("invalid pdu_body. cannot find system_id. closing connection")
 					return
 				}
-				systemId = string(pduBody[:idx])
+				systemId = string(sysIdBytes)
 				log.Printf("bind request from system_id[%s]\n", systemId)
 
 				respCmdId := 2147483648 + cmdId // hack to calc resp cmd id
@@ -331,6 +338,24 @@ func handleSmppConnection(smsc *Smsc, conn net.Conn) {
 				}
 				registeredDlr := pduBody[idxCounter+1] // registered_delivery is next field after the validity_period
 
+				// Fields after registered_delivery: replace_if_present_flag
+				// (1), data_coding (1), sm_default_msg_id (1), sm_length
+				// (1), short_message (sm_length bytes). Parsed leniently
+				// (just for the outbox display below) -- a missing or
+				// truncated short_message isn't a protocol error worth
+				// NACKing over, it just means an empty Text in the outbox.
+				var msgText, msgCoding string
+				smLengthIdx := idxCounter + 5
+				if smLengthIdx < len(pduBody) {
+					dataCoding := pduBody[idxCounter+3]
+					smLen := int(pduBody[smLengthIdx])
+					smStart := smLengthIdx + 1
+					if smStart+smLen <= len(pduBody) {
+						msgText = decodeShortMessage(pduBody[smStart:smStart+smLen], dataCoding)
+					}
+					msgCoding = codingLabel(dataCoding)
+				}
+
 				// prepare submit_sm_resp
 				msgId := strconv.Itoa(rand.Int())
 
@@ -346,8 +371,24 @@ func handleSmppConnection(smsc *Smsc, conn net.Conn) {
 				// submit_sm. Counting submits ourselves is deterministic
 				// regardless of what the client does with its own
 				// sequence numbers.
-				submitN := atomic.AddInt32(&smsc.submitCount, 1)
+				submitN := smsc.submitCount.Add(1)
 				rejectThis := smsc.FailedSubmits && submitN%2 == 0
+
+				outboxMsg := &SentMessage{
+					ID:           msgId,
+					Time:         time.Now(),
+					SystemId:     systemId,
+					Source:       srcAddr,
+					Dest:         destAddr,
+					Text:         msgText,
+					Coding:       msgCoding,
+					Rejected:     rejectThis,
+					DlrRequested: registeredDlr != 0,
+				}
+				if !rejectThis && registeredDlr != 0 {
+					outboxMsg.DlrStatus = "pending"
+				}
+				smsc.Outbox.Add(outboxMsg)
 
 				if rejectThis {
 					// return error response
@@ -364,6 +405,11 @@ func handleSmppConnection(smsc *Smsc, conn net.Conn) {
 							time.Sleep(dlrDelay)
 							now := time.Now()
 							dlr := deliveryReceiptPDU(destAddr, srcAddr, msgId, now, now, smsc.FailedSubmits)
+							dlrStatus := "delivered"
+							if smsc.FailedSubmits {
+								dlrStatus = "undeliverable"
+							}
+							smsc.Outbox.UpdateDLR(msgId, dlrStatus, now)
 							if _, err := conn.Write(dlr); err != nil {
 								log.Printf("error sending delivery receipt to system_id[%s] due %v.", systemId, err)
 								return
@@ -535,6 +581,36 @@ func deliverSmPDU(sender, recipient string, shortMessage []byte, coding byte, se
 	return deliverSm.Bytes()
 }
 
+// decodeShortMessage decodes a submit_sm's short_message bytes into text
+// for the outbox display, based on its data_coding. Only UCS2 and the
+// GSM default/ASCII case are handled -- good enough for a "stupid"
+// simulator's UI, not a full GSM 03.38 decoder. Note this does not strip
+// a leading UDH (present when esm_class signals a concatenated part),
+// so concatenated submits will show a few garbled leading characters.
+func decodeShortMessage(b []byte, dataCoding byte) string {
+	if dataCoding == CODING_UCS2 {
+		return decodeUcs2(b)
+	}
+	return string(b)
+}
+
+func decodeUcs2(b []byte) string {
+	var sb strings.Builder
+	for i := 0; i+1 < len(b); i += 2 {
+		sb.WriteRune(rune(binary.BigEndian.Uint16(b[i:])))
+	}
+	return sb.String()
+}
+
+// codingLabel names a data_coding value for the outbox's JSON/UI,
+// mirroring the handful of codings this simulator itself produces.
+func codingLabel(c byte) string {
+	if c == CODING_UCS2 {
+		return "ucs2"
+	}
+	return "default"
+}
+
 func toUcs2Coding(input string) []byte {
 	// not most elegant implementation, but ok for testing purposes
 	l := utf8.RuneCountInString(input)
@@ -562,7 +638,7 @@ func toUdhParts(longMsg []byte) [][]byte {
 	maxUdhContentLen := 134
 	c := int(math.Ceil(float64(msgLen) / float64(maxUdhContentLen)))
 	parts := make([][]byte, c)
-	for i := 0; i < c; i++ {
+	for i := range c {
 		si := i * maxUdhContentLen
 		ei := int(math.Min(float64(si+maxUdhContentLen), float64(msgLen)))
 		partLen := ei - si
