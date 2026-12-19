@@ -39,23 +39,35 @@ smsc.go, outbox.go, *_test.go     package smscsim (module root) — the
                                    importable library: SMPP protocol logic
                                    and the sent-messages log. Has no main
                                    function and no CLI/HTTP concerns.
-cmd/smscsim/main.go                package main — thin entrypoint: env
-                                   parsing, wiring, binds both listeners,
-                                   prints the startup banner.
-internal/web/                      package web — the HTTP UI/API. Imports
-                                   the root package for *smscsim.Smsc.
-internal/logging/                  package logging — colored slog.Handler
-                                   and the startup banner. CLI presentation
-                                   concern, not part of the library API.
+cmd/smscsim/main.go, logging.go    package main — env parsing, wiring,
+                                   binds both listeners, and the colored
+                                   slog.Handler + startup banner. The
+                                   logger is only ever used by this one
+                                   binary, so it doesn't need its own
+                                   internal/ package -- just an extra file
+                                   in package main.
+internal/web/                      package web — the HTTP UI/API: a real,
+                                   self-contained subsystem (routes,
+                                   templates, JSON API, its own test
+                                   suite), substantial enough to earn its
+                                   own package regardless of who imports
+                                   it. Imports the root package for
+                                   *smscsim.Smsc.
 ```
 
-This split exists so the root package is genuinely importable by other Go
-code (`import "github.com/legaress/smscsim"`) — before this split everything
-was `package main`, which Go cannot import at all (`... is a program, not an
-importable package`), despite doc comments talking about "a caller embedding
-`Smsc`". Keep library-worthy logic (SMPP protocol, `Smsc`, `Outbox`) in the
-root package, and anything CLI/HTTP-presentation-specific (the web UI,
-colored console logging) in `internal/`.
+The root/cmd split exists so the root package is genuinely importable by
+other Go code (`import "github.com/legaress/smscsim"`) — before this split
+everything was `package main`, which Go cannot import at all (`... is a
+program, not an importable package`), despite doc comments talking about "a
+caller embedding `Smsc`". Keep library-worthy logic (SMPP protocol, `Smsc`,
+`Outbox`) in the root package.
+
+Whether something besides the entrypoint belongs in `internal/` isn't about
+"does only one thing import it" (by that test `internal/web` would qualify
+for folding into `cmd/smscsim` too) -- it's about whether it's substantial
+and cohesive enough to be its own subsystem. `web` is; the logger was not
+(it existed solely to make `main`'s own output pretty), so it moved back
+into `cmd/smscsim` as a plain file in `package main`.
 
 ### `smsc.go` — the SMPP server and protocol implementation
 
@@ -129,12 +141,12 @@ Both HTML templates use `html/template` (not `text/template`) because the
 inbox renders attacker-controlled `submit_sm` text — this matters more
 here than it would for a page with no user-influenced content.
 
-### `internal/logging/logging.go` — colored structured logging
+### `cmd/smscsim/logging.go` — colored structured logging
 
 A small custom `slog.Handler` (`consoleHandler`) used as the process-wide
-default logger (set via `logging.Setup()` in `main`). Colors by level,
+default logger (set via `setupLogger()` in `main`). Colors by level,
 respects `NO_COLOR`, and auto-detects a non-TTY writer (file, `docker
-logs`, pipe) to fall back to plain text. `logging.PrintBanner` prints the
+logs`, pipe) to fall back to plain text. `printBanner` prints the
 Vite-style "ready" summary once both listeners are confirmed bound.
 
 ## Testing notes
@@ -149,6 +161,6 @@ Vite-style "ready" summary once both listeners are confirmed bound.
   `:2775`.
 - `internal/web/web_test.go` calls the HTTP handlers directly via
   `net/http/httptest`, not through a running server.
-- `internal/logging/logging_test.go` asserts on a `bytes.Buffer` target
-  (never a real terminal), so color/level-filtering behavior is checked
-  without needing a PTY.
+- `cmd/smscsim/logging_test.go` asserts on a `bytes.Buffer` target (never
+  a real terminal), so color/level-filtering behavior is checked without
+  needing a PTY.
