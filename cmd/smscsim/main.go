@@ -10,14 +10,13 @@ import (
 	"time"
 
 	"github.com/legaress/smscsim"
-	"github.com/legaress/smscsim/internal/logging"
 	"github.com/legaress/smscsim/internal/web"
 )
 
 var wg sync.WaitGroup
 
 func main() {
-	logging.Setup()
+	setupLogger()
 
 	smscPort := getPort("SMSC_PORT", 2775)
 	webPort := getPort("WEB_PORT", 12775)
@@ -49,7 +48,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	logging.PrintBanner(smscPort, webPort)
+	printBanner(smscPort, webPort)
 
 	wg.Add(2)
 	go func() {
