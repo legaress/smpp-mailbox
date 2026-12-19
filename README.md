@@ -90,8 +90,12 @@ Either way, point your SMPP client at `localhost:2775`.
 Open `http://localhost:12775` to see every `submit_sm` an SMPP client has
 sent to this simulator -- sender, recipient, decoded text, and delivery
 status (`SENT` / `DLR PENDING` / `DELIVERED` / `UNDELIVERABLE` / `REJECTED`).
-The page polls and updates itself every 2 seconds; a "Clear" button resets
-the list. The same data is available as JSON:
+The page polls and updates itself every 2 seconds, new rows are
+highlighted briefly as they arrive, and a "Clear" button resets the list.
+Click a row for the full message detail. The filter box matches sender,
+recipient, system ID, or text, client-side. The theme follows your OS's
+light/dark preference, with a manual toggle in the nav bar. The same data
+is available as JSON:
 
 ```
 GET /api/messages      # list, newest first
