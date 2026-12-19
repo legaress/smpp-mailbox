@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
-	"log"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"sync"
 )
 
@@ -226,23 +228,45 @@ func NewWebServer(smsc *Smsc) WebServer {
 	return WebServer{smsc}
 }
 
-func (webServer *WebServer) Start(port int, wg *sync.WaitGroup) {
-	defer wg.Done()
-
+func (webServer *WebServer) mux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", messagesPageHandler())
 	mux.HandleFunc("/api/messages", apiMessagesHandler(webServer.Smsc))
 	mux.HandleFunc("/mo", moPageHandler(webServer.Smsc))
 	mux.HandleFunc("/api/mo", apiMoHandler(webServer.Smsc))
+	return mux
+}
 
-	log.Println("Starting web server on port", port)
-	log.Fatal(http.ListenAndServe(fmt.Sprint(":", port), mux))
+// Serve serves the web UI on ln until it's closed. Split out of Start the
+// same way Smsc.Listen/Serve are, so a caller (main, in particular) can
+// bind the port itself and know it succeeded before printing a "ready"
+// banner.
+func (webServer *WebServer) Serve(ln net.Listener) {
+	if err := http.Serve(ln, webServer.mux()); err != nil {
+		slog.Error("web server stopped", "error", err)
+	}
+}
+
+// Start binds port itself and serves until the process exits. Kept for
+// backward compatibility; Serve is preferred when the caller needs to
+// control or inspect the listener.
+func (webServer *WebServer) Start(port int, wg *sync.WaitGroup) {
+	defer wg.Done()
+
+	ln, err := net.Listen("tcp", fmt.Sprint(":", port))
+	if err != nil {
+		slog.Error("failed to bind web port", "port", port, "error", err)
+		os.Exit(1)
+	}
+	slog.Info("web server listening", "port", port)
+	webServer.Serve(ln)
 }
 
 func messagesPageHandler() func(http.ResponseWriter, *http.Request) {
 	tpl, err := template.New("messages").Parse(MESSAGES_PAGE_TPL)
 	if err != nil {
-		log.Fatal("Cannot parse template of the messages page")
+		slog.Error("cannot parse template of the messages page", "error", err)
+		os.Exit(1)
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
@@ -263,7 +287,7 @@ func apiMessagesHandler(smsc *Smsc) func(http.ResponseWriter, *http.Request) {
 				msgs = []SentMessage{}
 			}
 			if err := json.NewEncoder(w).Encode(msgs); err != nil {
-				log.Printf("error encoding /api/messages response: %v", err)
+				slog.Warn("error encoding /api/messages response", "error", err)
 			}
 		case http.MethodDelete:
 			smsc.Outbox.Clear()
@@ -277,16 +301,18 @@ func apiMessagesHandler(smsc *Smsc) func(http.ResponseWriter, *http.Request) {
 
 func moPageHandler(smsc *Smsc) func(http.ResponseWriter, *http.Request) {
 	if smsc == nil {
-		log.Fatal("nil Smsc provided to web handler")
+		slog.Error("nil Smsc provided to web handler")
+		os.Exit(1)
 	}
 	tpl, err := template.New("mo").Parse(MO_PAGE_TPL)
 	if err != nil {
-		log.Fatal("Cannot parse template of the MO page")
+		slog.Error("cannot parse template of the MO page", "error", err)
+		os.Exit(1)
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" {
 			if err := r.ParseForm(); err != nil {
-				log.Printf("Cannot parse POST params due [%v]", err)
+				slog.Warn("cannot parse POST params", "error", err)
 				fmt.Fprintf(w, "Error. Cannot parse POST params")
 			} else {
 				params := r.Form

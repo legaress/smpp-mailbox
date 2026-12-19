@@ -5,7 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"math"
 	"math/rand"
 	"net"
@@ -128,11 +128,12 @@ func (smsc *Smsc) Start(port int, wg *sync.WaitGroup) {
 
 	ln, err := smsc.Listen(fmt.Sprint(":", port))
 	if err != nil {
-		log.Panic(err)
+		slog.Error("failed to bind SMPP port", "port", port, "error", err)
+		panic(err)
 	}
 	defer ln.Close()
 
-	log.Println("SMSC simulator listening on port", port)
+	slog.Info("SMPP server listening", "port", port)
 	smsc.Serve(ln)
 }
 
@@ -159,12 +160,12 @@ func (smsc *Smsc) SendMoMessage(sender, recipient, message, systemId string) err
 	})
 
 	if session == nil {
-		log.Printf("Cannot send MO message to systemId: [%s]. No bound session found", systemId)
+		slog.Warn("cannot send MO message: no bound session found", "system_id", systemId)
 		return fmt.Errorf("No session found for systemId: [%s]", systemId)
 	}
 
 	if !session.ReceiveMo {
-		log.Printf("Cannot send MO message to systemId: [%s]. Only RECEIVER and TRANSCEIVER sessions could receive MO messages", systemId)
+		slog.Warn("cannot send MO message: session cannot receive MO", "system_id", systemId)
 		return fmt.Errorf("Only RECEIVER and TRANSCEIVER sessions could receive MO messages")
 	}
 
@@ -177,15 +178,26 @@ func (smsc *Smsc) SendMoMessage(sender, recipient, message, systemId string) err
 	for i := range udhParts {
 		pdu := deliverSmPDU(sender, recipient, udhParts[i], CODING_UCS2, newSeqNum(), esmClass, tlvs)
 		if _, err := session.Conn.Write(pdu); err != nil {
-			log.Printf("Cannot send MO message to systemId: [%s]. Network error [%v]", systemId, err)
+			slog.Warn("cannot send MO message: network error", "system_id", systemId, "error", err)
 			return fmt.Errorf("Cannot send MO message. Network error")
 		}
 	}
-	log.Printf("MO message to systemId: [%s] was successfully sent. Sender: [%s], recipient: [%s]", systemId, sender, recipient)
+	slog.Info("MO message sent", "system_id", systemId, "sender", sender, "recipient", recipient)
 	return nil
 }
 
 // how to convert ints to and from bytes https://golang.org/pkg/encoding/binary/
+
+// logConnClosed logs a connection ending: an EOF is just the client
+// disconnecting (routine), anything else is a protocol/network error
+// worth a louder level.
+func logConnClosed(systemId string, err error) {
+	if err == io.EOF {
+		slog.Info("client disconnected", "system_id", systemId)
+		return
+	}
+	slog.Warn("closing connection: read error", "system_id", systemId, "error", err)
+}
 
 func handleSmppConnection(smsc *Smsc, conn net.Conn) {
 	sessionId := rand.Int()
@@ -200,14 +212,14 @@ func handleSmppConnection(smsc *Smsc, conn net.Conn) {
 		// read PDU header
 		pduHeadBuf := make([]byte, 16)
 		if _, err := io.ReadFull(conn, pduHeadBuf); err != nil {
-			log.Printf("closing connection for system_id[%s] due %v\n", systemId, err)
+			logConnClosed(systemId, err)
 			return
 		}
 		cmdLen := binary.BigEndian.Uint32(pduHeadBuf[0:])
 		cmdId := binary.BigEndian.Uint32(pduHeadBuf[4:])
 		if cmdLen < 16 || cmdLen > maxCommandLength {
 			// cmdLen-16 below would underflow (uint32) and panic, killing every session
-			log.Printf("invalid command_length %d from system_id[%s]. closing connection", cmdLen, systemId)
+			slog.Warn("invalid command_length, closing connection", "command_length", cmdLen, "system_id", systemId)
 			return
 		}
 		// cmdSts := binary.BigEndian.Uint32(pduHeadBuf[8:])
@@ -220,24 +232,24 @@ func handleSmppConnection(smsc *Smsc, conn net.Conn) {
 			{
 				pduBody := make([]byte, cmdLen-16)
 				if _, err := io.ReadFull(conn, pduBody); err != nil {
-					log.Printf("closing connection due %v\n", err)
+					logConnClosed(systemId, err)
 					return
 				}
 
 				// find first null terminator
 				sysIdBytes, _, found := bytes.Cut(pduBody, []byte{0})
 				if !found {
-					log.Printf("invalid pdu_body. cannot find system_id. closing connection")
+					slog.Warn("invalid pdu_body: cannot find system_id, closing connection")
 					return
 				}
 				systemId = string(sysIdBytes)
-				log.Printf("bind request from system_id[%s]\n", systemId)
+				slog.Info("bind request", "system_id", systemId)
 
 				respCmdId := 2147483648 + cmdId // hack to calc resp cmd id
 
 				if bound {
 					respBytes = headerPDU(respCmdId, STS_ALREADY_BOUND, seqNum)
-					log.Printf("[%s] already has bound session", systemId)
+					slog.Warn("already has a bound session", "system_id", systemId)
 				} else {
 					receiveMo := cmdId == BIND_RECEIVER || cmdId == BIND_TRANSCEIVER
 					smsc.Sessions.Store(sessionId, Session{systemId, conn, receiveMo})
@@ -248,28 +260,28 @@ func handleSmppConnection(smsc *Smsc, conn net.Conn) {
 			}
 		case UNBIND: // unbind request
 			{
-				log.Printf("unbind request from system_id[%s]\n", systemId)
+				slog.Info("unbind request", "system_id", systemId)
 				respBytes = headerPDU(UNBIND_RESP, STS_OK, seqNum)
 				bound = false
 				systemId = "anonymous"
 			}
 		case ENQUIRE_LINK: // enquire_link
 			{
-				log.Printf("enquire_link from system_id[%s]\n", systemId)
+				slog.Debug("enquire_link", "system_id", systemId)
 				respBytes = headerPDU(ENQUIRE_LINK_RESP, STS_OK, seqNum)
 			}
 		case SUBMIT_SM: // submit_sm
 			{
 				pduBody := make([]byte, cmdLen-16)
 				if _, err := io.ReadFull(conn, pduBody); err != nil {
-					log.Printf("error reading submit_sm body for %s due %v. closing connection", systemId, err)
+					slog.Warn("error reading submit_sm body, closing connection", "system_id", systemId, "error", err)
 					return
 				}
-				log.Printf("submit_sm from system_id[%s]\n", systemId)
+				slog.Info("submit_sm", "system_id", systemId)
 
 				if receiver {
 					respBytes = headerPDU(SUBMIT_SM_RESP, STS_INV_BIND_STS, seqNum)
-					log.Printf("error handling submit_sm from system_id[%s]. session with bind type RECEIVER cannot send requests", systemId)
+					slog.Warn("submit_sm rejected: RECEIVER sessions cannot send requests", "system_id", systemId)
 					break
 				}
 
@@ -411,10 +423,10 @@ func handleSmppConnection(smsc *Smsc, conn net.Conn) {
 							}
 							smsc.Outbox.UpdateDLR(msgId, dlrStatus, now)
 							if _, err := conn.Write(dlr); err != nil {
-								log.Printf("error sending delivery receipt to system_id[%s] due %v.", systemId, err)
+								slog.Warn("error sending delivery receipt", "system_id", systemId, "error", err)
 								return
 							} else {
-								log.Printf("delivery receipt for message [%s] was send to system_id[%s]", msgId, systemId)
+								slog.Info("delivery receipt sent", "message_id", msgId, "system_id", systemId, "status", dlrStatus)
 							}
 						}()
 					}
@@ -425,29 +437,29 @@ func handleSmppConnection(smsc *Smsc, conn net.Conn) {
 				if cmdLen > 16 {
 					buf := make([]byte, cmdLen-16)
 					if _, err := io.ReadFull(conn, buf); err != nil {
-						log.Printf("error reading deliver_sm_resp for %s due %v. closing connection", systemId, err)
+						slog.Warn("error reading deliver_sm_resp, closing connection", "system_id", systemId, "error", err)
 						return
 					}
 				}
-				log.Println("deliver_sm_resp from", systemId)
+				slog.Debug("deliver_sm_resp", "system_id", systemId)
 			}
 		default:
 			{
 				if cmdLen > 16 {
 					buf := make([]byte, cmdLen-16)
 					if _, err := io.ReadFull(conn, buf); err != nil {
-						log.Printf("error reading pdu for %s due %v. closing connection", systemId, err)
+						slog.Warn("error reading pdu, closing connection", "system_id", systemId, "error", err)
 						return
 					}
 				}
-				log.Printf("unsupported pdu cmd_id(%d) from %s", cmdId, systemId)
+				slog.Warn("unsupported pdu", "command_id", cmdId, "system_id", systemId)
 				// generic nack packet with status "Invalid Command ID"
 				respBytes = headerPDU(GENERIC_NACK, STS_INVALID_CMD, seqNum)
 			}
 		}
 
 		if _, err := conn.Write(respBytes); err != nil {
-			log.Printf("error sending response to system_id[%s] due %v. closing connection", systemId, err)
+			slog.Warn("error sending response, closing connection", "system_id", systemId, "error", err)
 			return
 		}
 	}
