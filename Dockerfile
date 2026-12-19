@@ -17,7 +17,7 @@ COPY . /app
 # CGO_ENABLED=0: this project has no cgo dependencies (checked: smsc.go/
 # main.go/web.go only import stdlib), and cross-compiling cgo would need a
 # target-arch C toolchain, which this image doesn't have.
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -o /app/smscsim ./cmd/smscsim
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -o /app/smpp-mailbox ./cmd/smpp-mailbox
 
 ##########################################
 
@@ -33,8 +33,8 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -o /app/smscsim ./c
 # only), so there's nothing to emulate either way.
 FROM gcr.io/distroless/static-debian13:nonroot
 
-COPY --from=build /app/smscsim /app/smscsim
+COPY --from=build /app/smpp-mailbox /app/smpp-mailbox
 
 EXPOSE 2775 12775
 
-ENTRYPOINT ["/app/smscsim"]
+ENTRYPOINT ["/app/smpp-mailbox"]

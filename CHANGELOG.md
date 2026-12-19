@@ -31,7 +31,10 @@ All notable changes to this fork are documented here. Format follows
   allocate one sequence number per `submit_sm` call, which could make
   "every even `sequence_number`" never -- or always -- true for a given
   client, independent of how many messages it actually sent.
-- Module path changed to `github.com/legaress/smscsim`.
+- Project renamed from `smscsim` to `smpp-mailbox` (repo, Go module path,
+  binary, and Docker image), to read as its own project rather than a
+  same-named copy of upstream -- see [About this fork](./README.md#about-this-fork).
+  Module path is now `github.com/legaress/smpp-mailbox`.
 - README updated to reflect this fork of
   [ukarim/smscsim](https://github.com/ukarim/smscsim) (upstream is still
   active).

@@ -15,8 +15,8 @@ multi-arch distroless Docker builds, the sent-messages web UI, colored
 
 ## Commands
 
-- Build: `go build -o smscsim ./cmd/smscsim`
-- Run: `./smscsim` (or `go run ./cmd/smscsim`) — binds SMPP on `:2775` and
+- Build: `go build -o smpp-mailbox ./cmd/smpp-mailbox`
+- Run: `./smpp-mailbox` (or `go run ./cmd/smpp-mailbox`) — binds SMPP on `:2775` and
   the web UI on `:12775` by default; prints a Vite-style banner with both
   URLs once bound
 - Run all tests: `go test ./...`
@@ -35,11 +35,11 @@ disables ANSI colors in log output per https://no-color.org).
 ## Architecture
 
 ```
-smsc.go, outbox.go, *_test.go     package smscsim (module root) — the
+smsc.go, outbox.go, *_test.go     package smppmailbox (module root) — the
                                    importable library: SMPP protocol logic
                                    and the sent-messages log. Has no main
                                    function and no CLI/HTTP concerns.
-cmd/smscsim/main.go, logging.go    package main — env parsing, wiring,
+cmd/smpp-mailbox/main.go, logging.go    package main — env parsing, wiring,
                                    binds both listeners, and the colored
                                    slog.Handler + startup banner. The
                                    logger is only ever used by this one
@@ -52,11 +52,11 @@ internal/web/                      package web — the HTTP UI/API: a real,
                                    suite), substantial enough to earn its
                                    own package regardless of who imports
                                    it. Imports the root package for
-                                   *smscsim.Smsc.
+                                   *smppmailbox.Smsc.
 ```
 
 The root/cmd split exists so the root package is genuinely importable by
-other Go code (`import "github.com/legaress/smscsim"`) — before this split
+other Go code (`import "github.com/legaress/smpp-mailbox"`) — before this split
 everything was `package main`, which Go cannot import at all (`... is a
 program, not an importable package`), despite doc comments talking about "a
 caller embedding `Smsc`". Keep library-worthy logic (SMPP protocol, `Smsc`,
@@ -64,10 +64,10 @@ caller embedding `Smsc`". Keep library-worthy logic (SMPP protocol, `Smsc`,
 
 Whether something besides the entrypoint belongs in `internal/` isn't about
 "does only one thing import it" (by that test `internal/web` would qualify
-for folding into `cmd/smscsim` too) -- it's about whether it's substantial
+for folding into `cmd/smpp-mailbox` too) -- it's about whether it's substantial
 and cohesive enough to be its own subsystem. `web` is; the logger was not
 (it existed solely to make `main`'s own output pretty), so it moved back
-into `cmd/smscsim` as a plain file in `package main`.
+into `cmd/smpp-mailbox` as a plain file in `package main`.
 
 ### `smsc.go` — the SMPP server and protocol implementation
 
@@ -76,7 +76,7 @@ Everything lives on the `Smsc` struct and the unexported
 
 - `Smsc.Listen`/`Serve`/`Start`: `Start` is the original all-in-one
   entrypoint (bind + accept loop); `Listen` and `Serve` are split out of it
-  so a caller (e.g. a test, or `cmd/smscsim/main.go` itself) can bind a port
+  so a caller (e.g. a test, or `cmd/smpp-mailbox/main.go` itself) can bind a port
   (including an ephemeral one, `"127.0.0.1:0"`) and read back the actual
   bound address from the `net.Listener` before accepting connections.
 - `Smsc.Sessions` (`sync.Map` keyed by a random per-connection session id)
@@ -141,7 +141,7 @@ Both HTML templates use `html/template` (not `text/template`) because the
 inbox renders attacker-controlled `submit_sm` text — this matters more
 here than it would for a page with no user-influenced content.
 
-### `cmd/smscsim/logging.go` — colored structured logging
+### `cmd/smpp-mailbox/logging.go` — colored structured logging
 
 A small custom `slog.Handler` (`consoleHandler`) used as the process-wide
 default logger (set via `setupLogger()` in `main`). Colors by level,
@@ -161,6 +161,6 @@ Vite-style "ready" summary once both listeners are confirmed bound.
   `:2775`.
 - `internal/web/web_test.go` calls the HTTP handlers directly via
   `net/http/httptest`, not through a running server.
-- `cmd/smscsim/logging_test.go` asserts on a `bytes.Buffer` target (never
+- `cmd/smpp-mailbox/logging_test.go` asserts on a `bytes.Buffer` target (never
   a real terminal), so color/level-filtering behavior is checked without
   needing a PTY.

@@ -1,4 +1,4 @@
-package smscsim
+package smppmailbox
 
 import (
 	"sync"

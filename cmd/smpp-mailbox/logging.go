@@ -142,7 +142,7 @@ func printBanner(smscPort, webPort int) {
 	}
 
 	fmt.Println()
-	fmt.Printf("  %s  %s\n", styled(ansiBold, "smscsim"), styled(ansiGreen, "ready"))
+	fmt.Printf("  %s  %s\n", styled(ansiBold, "smpp-mailbox"), styled(ansiGreen, "ready"))
 	fmt.Println()
 	fmt.Printf("  %s  %s  %s\n", styled(ansiGreen, "➜"), styled(ansiBold, "SMPP:"), styled(ansiCyan, fmt.Sprintf("smpp://localhost:%d", smscPort)))
 	fmt.Printf("  %s  %s   %s\n", styled(ansiGreen, "➜"), styled(ansiBold, "Web:"), styled(ansiCyan, fmt.Sprintf("http://localhost:%d/", webPort)))

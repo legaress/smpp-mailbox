@@ -1,4 +1,4 @@
-# Contributing to smscsim
+# Contributing to smpp-mailbox
 
 Thanks for considering a contribution! This project is a small,
 zero-dependency SMPP simulator, and keeping it small and dependency-free is
