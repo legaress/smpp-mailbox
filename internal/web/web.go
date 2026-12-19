@@ -418,17 +418,17 @@ const MO_PAGE_TPL = `
 </html>
 `
 
-type WebServer struct {
+type Server struct {
 	Smsc *smscsim.Smsc
 }
 
-type MessagesTplVars struct {
+type messagesTplVars struct {
 	Style       template.CSS
 	Favicon     string
 	ThemeScript template.HTML
 }
 
-type MoTplVars struct {
+type moTplVars struct {
 	Style        template.CSS
 	Favicon      string
 	ThemeScript  template.HTML
@@ -439,11 +439,11 @@ type MoTplVars struct {
 	Recipient    string
 }
 
-func NewWebServer(smsc *smscsim.Smsc) WebServer {
-	return WebServer{smsc}
+func NewServer(smsc *smscsim.Smsc) Server {
+	return Server{smsc}
 }
 
-func (webServer *WebServer) mux() *http.ServeMux {
+func (webServer *Server) mux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", messagesPageHandler())
 	mux.HandleFunc("/api/messages", apiMessagesHandler(webServer.Smsc))
@@ -456,7 +456,7 @@ func (webServer *WebServer) mux() *http.ServeMux {
 // same way Smsc.Listen/Serve are, so a caller (main, in particular) can
 // bind the port itself and know it succeeded before printing a "ready"
 // banner.
-func (webServer *WebServer) Serve(ln net.Listener) {
+func (webServer *Server) Serve(ln net.Listener) {
 	if err := http.Serve(ln, webServer.mux()); err != nil {
 		slog.Error("web server stopped", "error", err)
 	}
@@ -465,7 +465,7 @@ func (webServer *WebServer) Serve(ln net.Listener) {
 // Start binds port itself and serves until the process exits. Kept for
 // backward compatibility; Serve is preferred when the caller needs to
 // control or inspect the listener.
-func (webServer *WebServer) Start(port int, wg *sync.WaitGroup) {
+func (webServer *Server) Start(port int, wg *sync.WaitGroup) {
 	defer wg.Done()
 
 	ln, err := net.Listen("tcp", fmt.Sprint(":", port))
@@ -488,7 +488,7 @@ func messagesPageHandler() func(http.ResponseWriter, *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		tpl.Execute(w, MessagesTplVars{
+		tpl.Execute(w, messagesTplVars{
 			Style:       template.CSS(COMMON_STYLE),
 			Favicon:     FAVICON_DATA_URI,
 			ThemeScript: template.HTML(THEME_SCRIPT),
@@ -558,7 +558,7 @@ func moPageHandler(smsc *smscsim.Smsc) func(http.ResponseWriter, *http.Request) 
 			sender := q.Get("sender")
 			recipient := q.Get("recipient")
 			systemIds := smsc.BoundSystemIds()
-			tplVars := MoTplVars{
+			tplVars := moTplVars{
 				Style:        template.CSS(COMMON_STYLE),
 				Favicon:      FAVICON_DATA_URI,
 				ThemeScript:  template.HTML(THEME_SCRIPT),
@@ -577,7 +577,7 @@ type apiMoRequest struct {
 	Sender    string `json:"sender"`
 	Recipient string `json:"recipient"`
 	Message   string `json:"message"`
-	SystemId  string `json:"system_id"`
+	SystemID  string `json:"system_id"`
 }
 
 type apiMoResponse struct {
@@ -602,7 +602,7 @@ func apiMoHandler(smsc *smscsim.Smsc) func(http.ResponseWriter, *http.Request) {
 			json.NewEncoder(w).Encode(apiMoResponse{Error: "invalid JSON body: " + err.Error()})
 			return
 		}
-		if err := smsc.SendMoMessage(req.Sender, req.Recipient, req.Message, req.SystemId); err != nil {
+		if err := smsc.SendMoMessage(req.Sender, req.Recipient, req.Message, req.SystemID); err != nil {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			json.NewEncoder(w).Encode(apiMoResponse{Error: err.Error()})
 			return

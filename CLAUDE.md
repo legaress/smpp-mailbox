@@ -68,7 +68,7 @@ Everything lives on the `Smsc` struct and the unexported
   (including an ephemeral one, `"127.0.0.1:0"`) and read back the actual
   bound address from the `net.Listener` before accepting connections.
 - `Smsc.Sessions` (`sync.Map` keyed by a random per-connection session id)
-  tracks bound SMPP sessions (`Session{SystemId, Conn, ReceiveMo}`), one
+  tracks bound SMPP sessions (`Session{SystemID, Conn, ReceiveMo}`), one
   goroutine per connection via `handleSmppConnection`.
 - `handleSmppConnection` is a hand-rolled PDU parser/dispatcher: it reads
   the 16-byte SMPP header, switches on `command_id`, and manually walks

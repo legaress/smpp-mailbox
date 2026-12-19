@@ -53,7 +53,7 @@ func TestApiMoHandlerErrors(t *testing.T) {
 	smsc := smscsim.NewSmsc(false)
 	handler := apiMoHandler(smsc)
 
-	body, _ := json.Marshal(apiMoRequest{Sender: "1", Recipient: "2", Message: "hi", SystemId: "nope"})
+	body, _ := json.Marshal(apiMoRequest{Sender: "1", Recipient: "2", Message: "hi", SystemID: "nope"})
 	req := httptest.NewRequest(http.MethodPost, "/api/mo", bytes.NewReader(body))
 	rec := httptest.NewRecorder()
 	handler(rec, req)
@@ -81,10 +81,10 @@ func TestApiMoHandlerSuccess(t *testing.T) {
 	server, client := net.Pipe()
 	defer client.Close()
 	go io.Copy(io.Discard, client)
-	smsc.Sessions.Store(1, smscsim.Session{SystemId: "s1", Conn: server, ReceiveMo: true})
+	smsc.Sessions.Store(1, smscsim.Session{SystemID: "s1", Conn: server, ReceiveMo: true})
 
 	handler := apiMoHandler(smsc)
-	body, _ := json.Marshal(apiMoRequest{Sender: "1", Recipient: "2", Message: "hi", SystemId: "s1"})
+	body, _ := json.Marshal(apiMoRequest{Sender: "1", Recipient: "2", Message: "hi", SystemID: "s1"})
 	req := httptest.NewRequest(http.MethodPost, "/api/mo", bytes.NewReader(body))
 	rec := httptest.NewRecorder()
 	handler(rec, req)

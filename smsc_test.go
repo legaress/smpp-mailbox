@@ -78,9 +78,9 @@ func TestDeliverSmPduBytes(t *testing.T) {
 	destination_addr := "1001"
 	short_message := "Test"
 	sequence_number := 102
-	privacy_indicator_tlv := Tlv{0x0201, 1, []byte{3}}
-	ms_validity_tlv := Tlv{0x1204, 1, []byte{2}}
-	tlv_list := []Tlv{privacy_indicator_tlv, ms_validity_tlv}
+	privacy_indicator_tlv := TLV{0x0201, 1, []byte{3}}
+	ms_validity_tlv := TLV{0x1204, 1, []byte{2}}
+	tlv_list := []TLV{privacy_indicator_tlv, ms_validity_tlv}
 
 	actualBytes := deliverSmPDU(source_addr, destination_addr, []byte(short_message), 0, sequence_number, 0x40, tlv_list)
 	if !reflect.DeepEqual(expectedBytes, actualBytes) {

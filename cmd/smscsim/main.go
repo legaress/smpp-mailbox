@@ -42,7 +42,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	webServer := web.NewWebServer(smsc)
+	webServer := web.NewServer(smsc)
 	webLn, err := net.Listen("tcp", fmt.Sprint(":", webPort))
 	if err != nil {
 		slog.Error("failed to bind web port", "port", webPort, "error", err)
