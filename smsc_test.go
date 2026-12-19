@@ -90,7 +90,7 @@ func TestDeliverSmPduBytes(t *testing.T) {
 }
 
 func TestNewSeqNumRange(t *testing.T) {
-	for i := 0; i < 100000; i++ {
+	for range 100000 {
 		if n := newSeqNum(); n < 1 || n > 0x7FFFFFFF {
 			t.Fatalf("sequence_number out of range: %d", n)
 		}
@@ -147,7 +147,7 @@ func TestFailedSubmitsRejectsEveryOtherSubmit(t *testing.T) {
 	}
 
 	var statuses []uint32
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		server, client := net.Pipe()
 		done := make(chan struct{})
 		go func() {
@@ -224,4 +224,86 @@ func TestTruncatedSubmitSmGetsGenericNack(t *testing.T) {
 	if seq := binary.BigEndian.Uint32(resp[12:]); seq != 7 {
 		t.Fatalf("expected sequence_number 7, got %d", seq)
 	}
+}
+
+func TestDecodeShortMessage(t *testing.T) {
+	if got := decodeShortMessage([]byte("hello"), CODING_DEFAULT); got != "hello" {
+		t.Fatalf("default coding: got %q, want %q", got, "hello")
+	}
+	ucs2 := toUcs2Coding("héllo")
+	if got := decodeShortMessage(ucs2, CODING_UCS2); got != "héllo" {
+		t.Fatalf("ucs2 coding: got %q, want %q", got, "héllo")
+	}
+}
+
+// TestSubmitSmCapturedInOutbox pins the "Mailpit for SMS" feature: a
+// submit_sm with a short_message and registered_delivery set should show
+// up in Smsc.Outbox with its text decoded, and its DLR status should
+// move from "pending" to "delivered" once the (fast, test-configured)
+// DLRDelay elapses.
+func TestSubmitSmCapturedInOutbox(t *testing.T) {
+	smsc := NewSmsc(false)
+	smsc.DLRDelay = 20 * time.Millisecond
+
+	msgText := []byte("Hola")
+	body := []byte{
+		0x00,                                 // service_type
+		0x00, 0x00, '1', '2', '3', '4', 0x00, // source_addr_ton, npi, source_addr
+		0x00, 0x00, '5', '6', '7', '8', 0x00, // dest_addr_ton, npi, destination_addr
+		0x00, 0x00, 0x00, // esm_class, protocol_id, priority_flag
+		0x00, // schedule_delivery_time
+		0x00, // validity_period
+		0x01, // registered_delivery
+		0x00, // replace_if_present_flag
+		0x00, // data_coding (default)
+		0x00, // sm_default_msg_id
+	}
+	body = append(body, byte(len(msgText)))
+	body = append(body, msgText...)
+
+	server, client := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		handleSmppConnection(smsc, server)
+		close(done)
+	}()
+	defer func() {
+		client.Close()
+		<-done
+	}()
+
+	client.Write(append(pduHeader(uint32(16+len(body)), SUBMIT_SM, 1), body...))
+	client.SetReadDeadline(time.Now().Add(2 * time.Second))
+	resp := make([]byte, 16)
+	if _, err := io.ReadFull(client, resp); err != nil {
+		t.Fatalf("no submit_sm_resp: %v", err)
+	}
+
+	msgs := smsc.Outbox.List()
+	if len(msgs) != 1 {
+		t.Fatalf("expected 1 outbox message, got %d: %+v", len(msgs), msgs)
+	}
+	got := msgs[0]
+	if got.Source != "1234" || got.Dest != "5678" || got.Text != "Hola" || got.Coding != "default" {
+		t.Fatalf("unexpected outbox entry: %+v", got)
+	}
+	if got.Rejected {
+		t.Fatalf("message should not be rejected: %+v", got)
+	}
+	if !got.DlrRequested || got.DlrStatus != "pending" {
+		t.Fatalf("expected dlr_requested=true, dlr_status=pending right after submit: %+v", got)
+	}
+
+	// Drain the DLR PDU the server will try to send once DLRDelay elapses,
+	// so that write doesn't block forever on this unbuffered net.Pipe.
+	go io.Copy(io.Discard, client)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if smsc.Outbox.List()[0].DlrStatus == "delivered" {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("dlr_status never reached 'delivered', got %q", smsc.Outbox.List()[0].DlrStatus)
 }

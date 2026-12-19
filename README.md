@@ -50,6 +50,14 @@ a real carrier connection.
   build itself) on a minimal, non-root
   [distroless](https://github.com/GoogleContainerTools/distroless) base,
   and published automatically via GitHub Actions on every tag.
+- **A web UI for sent messages**, like [Mailpit](https://mailpit.axllent.org/)
+  but for SMS: every `submit_sm` a client sends is now captured and shown
+  at `http://localhost:12775` (auto-refreshing), with sender/recipient,
+  decoded text, and delivery status. Previously the only way to see what
+  a client actually sent was the server's own stdout logs. Also exposed
+  as JSON at `GET /api/messages` for scripted assertions in tests. The MO
+  (send-a-fake-inbound-SMS) form moved to `/mo`, and is now also available
+  as `POST /api/mo` for scripting.
 
 See [CHANGELOG.md](./CHANGELOG.md) for details as they land.
 
@@ -77,20 +85,38 @@ Either way, point your SMPP client at `localhost:2775`.
 
 ## Features
 
+### Sent messages ("Mailpit for SMS")
+
+Open `http://localhost:12775` to see every `submit_sm` an SMPP client has
+sent to this simulator -- sender, recipient, decoded text, and delivery
+status (`SENT` / `DLR PENDING` / `DELIVERED` / `UNDELIVERABLE` / `REJECTED`).
+The page polls and updates itself every 2 seconds; a "Clear" button resets
+the list. The same data is available as JSON:
+
+```
+GET /api/messages      # list, newest first
+DELETE /api/messages   # clear
+```
+
+Only the last 500 messages are kept (oldest dropped first) -- this is an
+in-memory dev tool, not a message store.
+
 ### Delivery reports (DLR)
 
 If requested by a `submit_sm` packet, a delivery receipt is returned after
 a configurable delay (see [`DLR_DELAY_MS`](#configuration)) with a message
 state of `DELIVERED` (or `UNDELIVERABLE` if [`FAILED_SUBMITS`](#configuration)
-rejected that message).
+rejected that message). Reflected in the sent-messages view above as the
+message's status changes from `DLR PENDING` to its final state.
 
 ### MO messages
 
 Mobile-originated messages (from `smsc` to the SMPP client) can be sent
-using the web page at `http://localhost:12775`. The MO message is
-delivered to the selected bound SMPP session using a `deliver_sm` PDU, and
-is split into multiple concatenated parts if it's too long for a single
-PDU.
+using the web page at `http://localhost:12775/mo`, or by scripting
+`POST /api/mo` with a JSON body of `{"sender","recipient","message","system_id"}`.
+The MO message is delivered to the selected bound SMPP session using a
+`deliver_sm` PDU, and is split into multiple concatenated parts if it's
+too long for a single PDU.
 
 ## Limitations
 
@@ -102,6 +128,9 @@ PDU.
   - `enquire_link`
   - `deliver_sm_resp`
 - Does not perform PDU validation.
+- The sent-messages text decoding handles GSM-default and UCS2 coding,
+  but doesn't strip a UDH (used for concatenated parts), so a long
+  message's parts show a few garbled leading characters each.
 - Intended for local development and testing, not for exposure to
   untrusted networks -- see [SECURITY.md](./SECURITY.md).
 
