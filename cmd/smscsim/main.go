@@ -8,18 +8,22 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/legaress/smscsim"
+	"github.com/legaress/smscsim/internal/logging"
+	"github.com/legaress/smscsim/internal/web"
 )
 
 var wg sync.WaitGroup
 
 func main() {
-	setupLogger()
+	logging.Setup()
 
 	smscPort := getPort("SMSC_PORT", 2775)
 	webPort := getPort("WEB_PORT", 12775)
 	failedSubmits := "true" == os.Getenv("FAILED_SUBMITS")
 
-	smsc := NewSmsc(failedSubmits)
+	smsc := smscsim.NewSmsc(failedSubmits)
 	if ms := os.Getenv("DLR_DELAY_MS"); ms != "" {
 		n, err := strconv.Atoi(ms)
 		if err != nil || n < 0 {
@@ -38,14 +42,14 @@ func main() {
 		os.Exit(1)
 	}
 
-	webServer := NewWebServer(smsc)
+	webServer := web.NewWebServer(smsc)
 	webLn, err := net.Listen("tcp", fmt.Sprint(":", webPort))
 	if err != nil {
 		slog.Error("failed to bind web port", "port", webPort, "error", err)
 		os.Exit(1)
 	}
 
-	printBanner(smscPort, webPort)
+	logging.PrintBanner(smscPort, webPort)
 
 	wg.Add(2)
 	go func() {

@@ -17,7 +17,7 @@ COPY . /app
 # CGO_ENABLED=0: this project has no cgo dependencies (checked: smsc.go/
 # main.go/web.go only import stdlib), and cross-compiling cgo would need a
 # target-arch C toolchain, which this image doesn't have.
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -o /app/smscsim .
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -o /app/smscsim ./cmd/smscsim
 
 ##########################################
 

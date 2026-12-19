@@ -77,7 +77,7 @@ The image runs as a non-root user and has no shell (distroless base), so
 Requires Go 1.27 or newer.
 
 ```
-go build
+go build -o smscsim ./cmd/smscsim
 ./smscsim
 ```
 

@@ -1,4 +1,4 @@
-package main
+package web
 
 import (
 	"bytes"
@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/legaress/smscsim"
 )
 
 func TestApiMessagesGetAndDelete(t *testing.T) {
-	smsc := NewSmsc(false)
-	smsc.Outbox.Add(&SentMessage{ID: "1", Text: "hi"})
+	smsc := smscsim.NewSmsc(false)
+	smsc.Outbox.Add(&smscsim.SentMessage{ID: "1", Text: "hi"})
 	handler := apiMessagesHandler(smsc)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/messages", nil)
@@ -21,7 +23,7 @@ func TestApiMessagesGetAndDelete(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET: expected 200, got %d", rec.Code)
 	}
-	var msgs []SentMessage
+	var msgs []smscsim.SentMessage
 	if err := json.Unmarshal(rec.Body.Bytes(), &msgs); err != nil {
 		t.Fatalf("GET: invalid JSON body %q: %v", rec.Body.String(), err)
 	}
@@ -48,7 +50,7 @@ func TestApiMessagesGetAndDelete(t *testing.T) {
 }
 
 func TestApiMoHandlerErrors(t *testing.T) {
-	smsc := NewSmsc(false)
+	smsc := smscsim.NewSmsc(false)
 	handler := apiMoHandler(smsc)
 
 	body, _ := json.Marshal(apiMoRequest{Sender: "1", Recipient: "2", Message: "hi", SystemId: "nope"})
@@ -75,11 +77,11 @@ func TestApiMoHandlerErrors(t *testing.T) {
 }
 
 func TestApiMoHandlerSuccess(t *testing.T) {
-	smsc := NewSmsc(false)
+	smsc := smscsim.NewSmsc(false)
 	server, client := net.Pipe()
 	defer client.Close()
 	go io.Copy(io.Discard, client)
-	smsc.Sessions.Store(1, Session{SystemId: "s1", Conn: server, ReceiveMo: true})
+	smsc.Sessions.Store(1, smscsim.Session{SystemId: "s1", Conn: server, ReceiveMo: true})
 
 	handler := apiMoHandler(smsc)
 	body, _ := json.Marshal(apiMoRequest{Sender: "1", Recipient: "2", Message: "hi", SystemId: "s1"})

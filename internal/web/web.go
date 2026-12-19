@@ -1,4 +1,4 @@
-package main
+package web
 
 import (
 	"encoding/json"
@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"os"
 	"sync"
+
+	"github.com/legaress/smscsim"
 )
 
 // FAVICON_DATA_URI is a tiny inline speech-bubble SVG (U+1F4AC), percent-
@@ -417,7 +419,7 @@ const MO_PAGE_TPL = `
 `
 
 type WebServer struct {
-	Smsc *Smsc
+	Smsc *smscsim.Smsc
 }
 
 type MessagesTplVars struct {
@@ -437,7 +439,7 @@ type MoTplVars struct {
 	Recipient    string
 }
 
-func NewWebServer(smsc *Smsc) WebServer {
+func NewWebServer(smsc *smscsim.Smsc) WebServer {
 	return WebServer{smsc}
 }
 
@@ -494,14 +496,14 @@ func messagesPageHandler() func(http.ResponseWriter, *http.Request) {
 	}
 }
 
-func apiMessagesHandler(smsc *Smsc) func(http.ResponseWriter, *http.Request) {
+func apiMessagesHandler(smsc *smscsim.Smsc) func(http.ResponseWriter, *http.Request) {
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
 			w.Header().Set("Content-Type", "application/json")
 			msgs := smsc.Outbox.List()
 			if msgs == nil {
-				msgs = []SentMessage{}
+				msgs = []smscsim.SentMessage{}
 			}
 			if err := json.NewEncoder(w).Encode(msgs); err != nil {
 				slog.Warn("error encoding /api/messages response", "error", err)
@@ -516,7 +518,7 @@ func apiMessagesHandler(smsc *Smsc) func(http.ResponseWriter, *http.Request) {
 	}
 }
 
-func moPageHandler(smsc *Smsc) func(http.ResponseWriter, *http.Request) {
+func moPageHandler(smsc *smscsim.Smsc) func(http.ResponseWriter, *http.Request) {
 	if smsc == nil {
 		slog.Error("nil Smsc provided to web handler")
 		os.Exit(1)
@@ -585,7 +587,7 @@ type apiMoResponse struct {
 
 // apiMoHandler lets a test or script inject an MO message without
 // driving the HTML form -- the automatable counterpart to the /mo page.
-func apiMoHandler(smsc *Smsc) func(http.ResponseWriter, *http.Request) {
+func apiMoHandler(smsc *smscsim.Smsc) func(http.ResponseWriter, *http.Request) {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method != http.MethodPost {

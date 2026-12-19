@@ -1,4 +1,4 @@
-package main
+package logging
 
 import (
 	"bytes"
@@ -123,15 +123,16 @@ func levelLabel(l slog.Level) (string, string) {
 	}
 }
 
-func setupLogger() {
+// Setup installs the colored console handler as slog's default logger.
+func Setup() {
 	slog.SetDefault(slog.New(newConsoleHandler(os.Stdout, slog.LevelInfo)))
 }
 
-// printBanner prints a short, Vite-style startup summary once both
+// PrintBanner prints a short, Vite-style startup summary once both
 // servers are confirmed bound -- meant to be glanceable and to put a
 // directly-usable URL in front of the person running this, instead of
 // making them infer it from two separate log lines.
-func printBanner(smscPort, webPort int) {
+func PrintBanner(smscPort, webPort int) {
 	color := supportsColor(os.Stdout)
 	styled := func(code, s string) string {
 		if !color {
