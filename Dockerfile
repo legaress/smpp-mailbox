@@ -5,7 +5,7 @@
 # arm64/whatever one under QEMU emulation. TARGETOS/TARGETARCH are
 # buildx's own per-target build args -- Go's compiler cross-compiles to
 # them natively (GOOS/GOARCH), no emulation involved for the build itself.
-FROM --platform=$BUILDPLATFORM golang:1.26.3-alpine3.23 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.25 AS build
 
 ARG TARGETOS
 ARG TARGETARCH
@@ -14,10 +14,6 @@ WORKDIR /app
 
 COPY . /app
 
-RUN apk upgrade --update \
-    && apk add -U tzdata \
-    && rm -rf /var/cache/apk/*
-
 # CGO_ENABLED=0: this project has no cgo dependencies (checked: smsc.go/
 # main.go/web.go only import stdlib), and cross-compiling cgo would need a
 # target-arch C toolchain, which this image doesn't have.
@@ -25,15 +21,20 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -o /app/smscsim .
 
 ##########################################
 
+# distroless/static instead of alpine: no shell, no package manager, no
+# apk CVEs to track -- just the binary plus what it actually needs
+# (ca-certificates, /etc/passwd, and /usr/share/zoneinfo, all already
+# present in this image, so nothing has to be copied over from the build
+# stage). :nonroot runs as uid/gid 65532 instead of root.
+#
 # No --platform here on purpose: buildx defaults an unpinned FROM to
 # $TARGETPLATFORM, so this final stage is still the real target arch
 # (arm64, say) -- it just never runs any code during the build (COPY
 # only), so there's nothing to emulate either way.
-FROM alpine:3.23.6
-
-COPY --from=build /usr/share/zoneinfo /usr/share/zoneinfo
+FROM gcr.io/distroless/static-debian13:nonroot
 
 COPY --from=build /app/smscsim /app/smscsim
 
-ENTRYPOINT ["/app/smscsim"]
+EXPOSE 2775 12775
 
+ENTRYPOINT ["/app/smscsim"]
