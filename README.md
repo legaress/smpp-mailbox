@@ -3,10 +3,10 @@
 [![Test](https://github.com/legaress/smscsim/actions/workflows/test.yml/badge.svg)](https://github.com/legaress/smscsim/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 
-Lightweight, zero-dependency and stupid SMSc (SMS center) simulator. Speaks
-a small subset of SMPP 3.4, enough to develop and test SMPP clients without
-a real carrier connection. A fork of
-[ukarim/smscsim](https://github.com/ukarim/smscsim) -- see
+Lightweight, zero-dependency SMPP 3.4 SMSC (SMS center) simulator for
+developing and testing SMPP clients without a real carrier connection --
+with a built-in web UI to inspect every message sent and received. A fork
+of [ukarim/smscsim](https://github.com/ukarim/smscsim) -- see
 [History and attribution](#history-and-attribution) below for the backstory.
 
 ## Table of contents
