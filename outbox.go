@@ -34,10 +34,14 @@ type Outbox struct {
 // store, so only the most recent submissions are kept.
 const outboxCap = 500
 
+// NewOutbox creates an empty Outbox. Smsc.Outbox is already one of
+// these -- most callers won't need to create their own.
 func NewOutbox() *Outbox {
 	return &Outbox{cap: outboxCap}
 }
 
+// Add records msg as the newest entry, evicting the oldest one first if
+// the outbox is already at its cap.
 func (o *Outbox) Add(msg *SentMessage) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -77,6 +81,7 @@ func (o *Outbox) List() []SentMessage {
 	return out
 }
 
+// Clear empties the outbox.
 func (o *Outbox) Clear() {
 	o.mu.Lock()
 	defer o.mu.Unlock()

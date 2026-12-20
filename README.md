@@ -28,6 +28,7 @@ Point your SMPP client at `localhost:2775`, then open
 ## Table of contents
 
 - [Features](#features)
+- [Using it in tests](#using-it-in-tests)
 - [Limitations](#limitations)
 - [Configuration](#configuration)
 - [Development](#development)
@@ -69,11 +70,90 @@ message's status changes from `DLR PENDING` to its final state.
 ### MO messages
 
 Mobile-originated messages (from `smsc` to the SMPP client) can be sent
-using the web page at `http://localhost:12775/mo`, or by scripting
-`POST /api/mo` with a JSON body of `{"sender","recipient","message","system_id"}`.
+using the web page at `http://localhost:12775/mo`, or scripted directly:
+
+```http
+GET /api/mo    # {"system_ids": [...]} -- which SMPP sessions are bound right now
+POST /api/mo   # {"sender","recipient","message","system_id"} -- send one
+```
+
 The MO message is delivered to the selected bound SMPP session using a
 `deliver_sm` PDU, and is split into multiple concatenated parts if it's
 too long for a single PDU.
+
+## Using it in tests
+
+### As a Go library
+
+The root package (`go get github.com/legaress/smpp-sandbox`) is built
+for exactly this: no process to manage, no port to guess, no polling
+for readiness -- bind an ephemeral port, serve in a goroutine, and
+assert directly against `Outbox`:
+
+```go
+import smppsandbox "github.com/legaress/smpp-sandbox"
+
+func TestMyClient(t *testing.T) {
+	smsc := smppsandbox.NewSmsc(false)
+	ln, err := smsc.Listen("127.0.0.1:0") // OS-assigned ephemeral port
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go smsc.Serve(ln)
+
+	// point your SMPP client under test at ln.Addr().String(), send a
+	// submit_sm, then:
+	msgs := smsc.Outbox.List()
+	// assert on msgs[0].Text, .Source, .Dest, .DlrStatus, ...
+
+	// or simulate the network delivering an inbound MO to it:
+	err = smsc.SendMoMessage("15551234567", "2000", "hello", "your-system-id")
+}
+```
+
+See the [package docs](https://pkg.go.dev/github.com/legaress/smpp-sandbox)
+for the full API (`Smsc`, `Outbox`, `SentMessage`).
+
+### With Testcontainers, for non-Go test suites
+
+If your test suite isn't Go, you can't import the package above, but
+you can still run the real thing as an isolated, disposable container --
+the published multi-arch image (`legaress/smpp-sandbox`) needs no
+dedicated Testcontainers module, just its two exposed ports
+(`2775` SMPP, `12775` web/API) and a "listening port" wait strategy.
+In Go (other languages' Testcontainers ports -- Python, Node, Java,
+.NET, ... -- follow the same image/ports/wait-strategy shape):
+
+```go
+import (
+	"context"
+	"testing"
+
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/wait"
+)
+
+func TestAgainstSmppSandbox(t *testing.T) {
+	ctx := context.Background()
+	ctr, err := testcontainers.Run(ctx, "legaress/smpp-sandbox",
+		testcontainers.WithExposedPorts("2775/tcp", "12775/tcp"),
+		testcontainers.WithWaitStrategy(wait.ForListeningPort("2775/tcp")),
+	)
+	testcontainers.CleanupContainer(t, ctr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	host, _ := ctr.Host(ctx)
+	smppPort, _ := ctr.MappedPort(ctx, "2775/tcp")
+	// point your SMPP client under test at host:smppPort.Port()
+
+	webPort, _ := ctr.MappedPort(ctx, "12775/tcp")
+	// GET http://host:webPort.Port()/api/messages to assert on what it sent,
+	// or POST http://host:webPort.Port()/api/mo to simulate an inbound MO
+}
+```
 
 ## Limitations
 

@@ -5,6 +5,15 @@ All notable changes to this fork are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-20
+
+> [!NOTE]
+> First tagged release under this fork's current module path
+> (`github.com/legaress/smpp-sandbox`). Earlier `0.1.0`/`0.1.1` git tags
+> predate the fork's renames and were cut under a different module
+> path -- they don't resolve correctly via `go get` for this module and
+> are superseded by this one.
+
 ### Added
 
 - Accessibility and performance pass on the web UI, driven by an
@@ -39,6 +48,15 @@ All notable changes to this fork are documented here. Format follows
   giving up the "zero third-party Go dependencies" this project is
   built on, so that class of bug (several of which this session found)
   still needs a manual check against a live browser.
+- GoDoc comments on the root package's exported API (`Smsc`, `Session`,
+  `TLV`, `NewSmsc`, `BoundSystemIds`, `SendMoMessage`, `Outbox`,
+  `NewOutbox`, `Add`, `Clear`), plus a package-level doc comment with a
+  copy-pasteable embedding example -- this package is meant to be
+  imported by other Go test suites, and had no docs at all for that.
+- A "Using it in tests" section in the README: embedding the package
+  directly in a Go test (the intended use -- see the package doc
+  comment above), and a Testcontainers-go example against the
+  published image for non-Go test suites.
 
 - `Smsc.Listen`/`Smsc.Serve`, split out of `Smsc.Start`, so a caller (a
   test, say) can bind an ephemeral port and read back which one it got

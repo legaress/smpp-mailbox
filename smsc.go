@@ -1,3 +1,28 @@
+// Package smppsandbox implements Smsc, a lightweight SMPP 3.4 SMSC
+// (SMS center) simulator for testing SMPP clients without a real
+// carrier connection.
+//
+// Embed it directly in a Go test:
+//
+//	smsc := smppsandbox.NewSmsc(false)
+//	ln, err := smsc.Listen("127.0.0.1:0") // an OS-assigned ephemeral port
+//	if err != nil {
+//		t.Fatal(err)
+//	}
+//	defer ln.Close()
+//	go smsc.Serve(ln)
+//
+//	// point your SMPP client at ln.Addr().String(), then either:
+//	msgs := smsc.Outbox.List()                            // inspect what it submit_sm'd
+//	err = smsc.SendMoMessage(sender, dest, text, systemId) // or simulate an inbound MO
+//
+// This package only implements a small subset of SMPP 3.4 -- see the
+// module's README for exactly which PDUs and limitations -- and it
+// does no PDU validation, so it's meant for test/dev use, not as a
+// hardened SMPP gateway. cmd/smpp-sandbox builds it into a standalone
+// binary (with a web UI) for non-Go use instead; see that module's
+// README for a Testcontainers example of driving the published Docker
+// image from a non-Go test suite.
 package smppsandbox
 
 import (
@@ -58,12 +83,18 @@ const (
 	TLV_MESSAGE_STATE    = 0x0427
 )
 
+// Session is one bound SMPP connection, tracked in Smsc.Sessions keyed
+// by a random per-connection id. ReceiveMo is true for
+// bind_receiver/bind_transceiver sessions -- the only ones
+// SendMoMessage can deliver a deliver_sm to.
 type Session struct {
 	SystemID  string
 	Conn      net.Conn
 	ReceiveMo bool
 }
 
+// TLV is an SMPP optional parameter (tag-length-value), as used in e.g.
+// a delivery receipt's receipted_message_id/message_state.
 type TLV struct {
 	Tag   int
 	Len   int
@@ -94,6 +125,12 @@ type Smsc struct {
 	submitCount atomic.Int32
 }
 
+// NewSmsc creates an Smsc ready for Listen+Serve (or Start). Embed it
+// directly in a Go test to drive an SMPP client against a real,
+// ephemeral-port server without a separate process -- see Listen's doc
+// comment for the ephemeral-port pattern, and SendMoMessage to simulate
+// an inbound message to a bound session. failedSubmits sets
+// Smsc.FailedSubmits.
 func NewSmsc(failedSubmits bool) *Smsc {
 	return &Smsc{Sessions: sync.Map{}, FailedSubmits: failedSubmits, DLRDelay: 2 * time.Second, Outbox: NewOutbox()}
 }
@@ -137,6 +174,9 @@ func (smsc *Smsc) Start(port int, wg *sync.WaitGroup) {
 	smsc.Serve(ln)
 }
 
+// BoundSystemIds returns the system_id of every currently bound SMPP
+// session (nil if none), in no particular order. Each one is a valid
+// systemId argument to SendMoMessage.
 func (smsc *Smsc) BoundSystemIds() []string {
 	var systemIds []string
 	smsc.Sessions.Range(func(key, value any) bool {
@@ -148,6 +188,12 @@ func (smsc *Smsc) BoundSystemIds() []string {
 	return systemIds
 }
 
+// SendMoMessage simulates a handset sending an SMS: it delivers message
+// (as one or more deliver_sm PDUs, split and UCS2-encoded if it's too
+// long for a single PDU) to the session bound as systemId, from sender
+// to recipient. Returns an error if no such session is bound, or if
+// it's bound as bind_transmitter (ReceiveMo false, so it can't receive
+// anything). Use BoundSystemIds to find a valid systemId.
 func (smsc *Smsc) SendMoMessage(sender, recipient, message, systemId string) error {
 	var session *Session = nil
 	smsc.Sessions.Range(func(key, value any) bool {
