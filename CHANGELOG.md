@@ -78,11 +78,16 @@ All notable changes to this fork are documented here. Format follows
 
 ### Changed
 
-- All GitHub Actions bumped to their latest major version
-  (`actions/checkout` v5→v7, `actions/setup-go` v5→v7,
-  `golangci-lint-action` v6→v10, `docker/setup-qemu-action`/
+- All GitHub Actions bumped to their latest major version with an
+  actual floating major tag (`actions/checkout` v5→v7, `actions/setup-go`
+  v5→v7, `golangci-lint-action` v6→v9, `docker/setup-qemu-action`/
   `setup-buildx-action`/`login-action` v3→v4,
   `docker/metadata-action` v5→v6, `docker/build-push-action` v6→v7).
+  `golangci-lint-action` v10.0.0 exists but (as of this writing) has no
+  `v10` major tag yet, so the CI run on the PR introducing this change
+  caught `@v10` failing to resolve at all -- `@v9` is the newest one
+  that actually has a floating alias, consistent with every other
+  action here.
   `golangci-lint-action` v7 dropped golangci-lint v1 support, so
   `.golangci.yml` was migrated to the v2 config format in the same
   change: added `version: "2"`, and moved `gofmt`/`goimports` from
