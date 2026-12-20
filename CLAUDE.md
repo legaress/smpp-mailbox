@@ -82,18 +82,67 @@ Everything lives on the `Smsc` struct and the unexported
 - `Smsc.Sessions` (`sync.Map` keyed by a random per-connection session id)
   tracks bound SMPP sessions (`Session{SystemID, Conn, ReceiveMo}`), one
   goroutine per connection via `handleSmppConnection`.
+- `Smsc.Reset` clears `Outbox`/`submitCount`/`bindCount` and disconnects
+  every bound session (each `Session.Conn.Close()`, then removed from
+  `Sessions` immediately rather than waiting for its
+  `handleSmppConnection` goroutine to notice and clean up on its own) --
+  it does *not* touch `FailedSubmits`/`FailedBinds`/`DLRDelay`/
+  `EnquireLinkInterval`, since those are plain exported fields a Go
+  caller can already set directly; it's about state that accumulates
+  over a run, not configuration. `internal/web/web.go`'s
+  `apiResetHandler` (`POST /api/reset`) is the non-Go-caller equivalent,
+  and *does* also expose those config fields, since an HTTP caller has
+  no other way to reach them.
 - `handleSmppConnection` is a hand-rolled PDU parser/dispatcher: it reads
   the 16-byte SMPP header, switches on `command_id`, and manually walks
-  null-terminated/fixed-offset fields for `submit_sm` (no generic PDU
-  marshaling layer — see the `idxCounter` walk in the `SUBMIT_SM` case).
+  null-terminated/fixed-offset fields for `submit_sm`/`data_sm` (no
+  generic PDU marshaling layer — see the `idxCounter` walk in the
+  `SUBMIT_SM`/`DATA_SM` cases, which are separate walks since the two
+  PDUs don't share a field layout, just the submission semantics).
   Only `bind_transmitter/receiver/transceiver`, `unbind`, `submit_sm`,
-  `enquire_link`, and `deliver_sm_resp` are handled; anything else gets a
-  `GENERIC_NACK`.
-- `FailedSubmits` rejection is driven by `Smsc.submitCount`
-  (`atomic.Int32`) — deliberately *not* the incoming PDU's own
-  `sequence_number`, because real SMPP client libraries don't necessarily
-  allocate one sequence number per `submit_sm` call. See the doc comment
-  above `rejectThis` for the full rationale before changing this logic.
+  `data_sm`, `enquire_link`, `enquire_link_resp`, and `deliver_sm_resp`
+  are handled; anything else gets a `GENERIC_NACK`.
+- `submit_sm` and `data_sm` share one tail (`acceptOrRejectSubmission`):
+  both are "submit a message, maybe get a DLR" in everything but wire
+  format, so `FailedSubmits`, `Outbox`, and the DLR goroutine all live
+  in that one function rather than being duplicated per PDU type. If a
+  third submission-shaped PDU ever gets added (`submit_multi`, say),
+  it should parse its own fields and then call this too, not reimplement
+  the tail.
+- The response write at the bottom of the read loop is skipped entirely
+  when `respBytes` is `nil` (the `enquire_link_resp`/`deliver_sm_resp`
+  cases, which are themselves a reply to something the SMSC sent, so
+  nothing needs to go back). Don't "simplify" this by always writing
+  `respBytes` -- a nil/empty `Write` is a harmless no-op on a real TCP
+  `net.Conn`, but `net.Pipe` (used throughout the tests) blocks on it
+  waiting for a reader that isn't coming, which is exactly how
+  `TestKeepaliveSendsEnquireLink` caught this the one time it briefly
+  regressed.
+- `FailedSubmits`/`FailedBinds` rejection is driven by `Smsc.submitCount`/
+  `Smsc.bindCount` (both `atomic.Int32`) — deliberately *not* the incoming
+  PDU's own `sequence_number`, because real SMPP client libraries don't
+  necessarily allocate one sequence number per `submit_sm`/`data_sm`/bind
+  call. `submitCount` is shared between `submit_sm` and `data_sm` (one
+  counter for "submissions", not one per PDU type) via
+  `acceptOrRejectSubmission`. See the doc comment above `rejectThis`
+  inside that function (and the symmetric `rejectThisBind` in the bind
+  case) for the full rationale before changing this logic.
+- `Smsc.EnquireLinkInterval` (default 30s, zero/negative disables) drives
+  `runKeepalive`, one goroutine per bound session, started right after a
+  successful bind: it periodically writes an SMSC-initiated
+  `enquire_link` so a client under test has something to actually
+  exercise its own keepalive/reconnect handling against -- without it,
+  this `Smsc` only ever *responded* to a client's `enquire_link`, never
+  originated one, the same as a real SMSC does to idle sessions.
+- A session's connection can get written to from several independent
+  goroutines at once: the read loop's own responses, a submit_sm's
+  delivery-receipt goroutine, `runKeepalive`, and `SendMoMessage` (called
+  from a totally different goroutine, e.g. an HTTP handler). `net.Conn`
+  gives no guarantee that concurrent `Write` calls won't interleave
+  mid-PDU, so `handleSmppConnection` wraps the raw `net.Conn` in
+  `safeConn` (a mutex around `Write`) before storing it in `Session.Conn`
+  or using it anywhere else -- every writer goes through that one
+  wrapped value, never the raw connection.
 - Delivery receipts (DLRs) are sent after `Smsc.DLRDelay` (default 2s) in a
   detached goroutine per `submit_sm` that requested one; the goroutine also
   updates that message's entry in `Smsc.Outbox` (see below) from `pending`
@@ -105,7 +154,17 @@ Everything lives on the `Smsc` struct and the unexported
 - `submit_sm`'s `short_message`/`data_coding` fields are parsed (leniently
   — a missing/truncated short_message isn't a protocol error) via
   `decodeShortMessage`/`decodeUcs2`, purely to populate the outbox below;
-  nothing else in the protocol path needs the decoded text.
+  nothing else in the protocol path needs the decoded text. Two things
+  happen before that decode: `stripUdh` drops a leading User Data Header
+  when `esm_class`'s UDHI bit (`0x40`) says one is present (otherwise a
+  concatenated submit's text starts with a few garbled header bytes), and
+  `findTLV` looks for a `message_payload` optional parameter (tag
+  `0x0424`) after the mandatory fields and prefers it over
+  `short_message` when present -- some client libraries send a long
+  message that way instead of UDH-concatenated parts, and it used to
+  come through as an empty `Text` in the outbox. `data_sm` reuses both
+  helpers too -- it has no `short_message` field at all, so
+  `message_payload` is the *only* way its content ever arrives.
 
 There is no abstraction between "PDU bytes" and "protocol logic" — PDU
 construction (`headerPDU`, `stringBodyPDU`, `deliverSmPDU`,
@@ -162,6 +221,14 @@ Routes (registered on a local `http.ServeMux`, not `http.DefaultServeMux`):
   and scripts use this same endpoint now -- there's no more
   server-rendered `<select>` or form POST+redirect for the MO form (see
   below).
+- `POST /api/reset` — `apiResetHandler` applies whichever
+  `FailedSubmits`/`FailedBinds`/`DLRDelay`/`EnquireLinkInterval` fields
+  the (optional) JSON body sets, then always calls `Smsc.Reset()` and
+  echoes the resulting config back. Not used by the web UI itself --
+  it's there so a long-lived container (Testcontainers, say) can be
+  reused across many independent test cases instead of restarting the
+  process per case. See `Smsc.Reset`'s doc comment in `smsc.go` for what
+  it clears and what it deliberately leaves alone.
 - `GET /static/*` — CSS/JS assets, served straight from the embedded FS.
 
 `app.html` uses `html/template` (not `text/template`) because the inbox
@@ -289,7 +356,9 @@ Vite-style "ready" summary once both listeners are confirmed bound.
 - `smsc_test.go` exercises both PDU byte-layout helpers directly (e.g.
   `TestPduHeaderBytes`, `TestDeliverSmPduBytes`) and the full server via a
   real connection against an ephemeral port or a `net.Pipe()` (e.g.
-  `TestFailedSubmitsRejectsEveryOtherSubmit`, `TestSubmitSmCapturedInOutbox`).
+  `TestFailedSubmitsRejectsEveryOtherSubmit`, `TestSubmitSmCapturedInOutbox`,
+  `TestFailedBindsRejectsEveryOtherBind`, `TestKeepaliveSendsEnquireLink`,
+  `TestDataSmWithMessagePayload`).
   When adding tests that need a live session, bind with
   `smsc.Listen("127.0.0.1:0")`, read the port back from the listener's
   `Addr()`, then call `smsc.Serve(ln)` in a goroutine — don't hardcode

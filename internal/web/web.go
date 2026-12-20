@@ -5,13 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"sync"
+	"time"
 
-	"github.com/legaress/smpp-sandbox"
+	smppsandbox "github.com/legaress/smpp-sandbox"
 )
 
 // staticFS embeds every frontend asset (CSS, JS, the vendored Alpine.js
@@ -70,6 +72,7 @@ func (webServer *Server) mux() *http.ServeMux {
 	mux.HandleFunc("/mo", appPageHandler())
 	mux.HandleFunc("/api/messages", apiMessagesHandler(webServer.Smsc))
 	mux.HandleFunc("/api/mo", apiMoHandler(webServer.Smsc))
+	mux.HandleFunc("/api/reset", apiResetHandler(webServer.Smsc))
 	mux.Handle("/static/", noStoreHandler(http.FileServerFS(staticFS)))
 	return mux
 }
@@ -112,9 +115,21 @@ func appPageHandler() func(http.ResponseWriter, *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		pageTemplates.ExecuteTemplate(w, "app.html", appTplVars{
+		if err := pageTemplates.ExecuteTemplate(w, "app.html", appTplVars{
 			Favicon: FAVICON_DATA_URI,
-		})
+		}); err != nil {
+			slog.Warn("error rendering app.html", "error", err)
+		}
+	}
+}
+
+// writeJSON encodes v as the response body, logging (not failing -- the
+// status/headers are usually already written by this point) if encoding
+// itself errors out, which in practice only happens if the client
+// disconnects mid-write.
+func writeJSON(w http.ResponseWriter, v any) {
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		slog.Warn("error encoding JSON response", "error", err)
 	}
 }
 
@@ -127,9 +142,7 @@ func apiMessagesHandler(smsc *smppsandbox.Smsc) func(http.ResponseWriter, *http.
 			if msgs == nil {
 				msgs = []smppsandbox.SentMessage{}
 			}
-			if err := json.NewEncoder(w).Encode(msgs); err != nil {
-				slog.Warn("error encoding /api/messages response", "error", err)
-			}
+			writeJSON(w, msgs)
 		case http.MethodDelete:
 			smsc.Outbox.Clear()
 			w.WriteHeader(http.StatusNoContent)
@@ -170,24 +183,93 @@ func apiMoHandler(smsc *smppsandbox.Smsc) func(http.ResponseWriter, *http.Reques
 			if systemIds == nil {
 				systemIds = []string{}
 			}
-			json.NewEncoder(w).Encode(apiMoSystemIdsResponse{SystemIds: systemIds})
+			writeJSON(w, apiMoSystemIdsResponse{SystemIds: systemIds})
 		case http.MethodPost:
 			var req apiMoRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
-				json.NewEncoder(w).Encode(apiMoResponse{Error: "invalid JSON body: " + err.Error()})
+				writeJSON(w, apiMoResponse{Error: "invalid JSON body: " + err.Error()})
 				return
 			}
 			if err := smsc.SendMoMessage(req.Sender, req.Recipient, req.Message, req.SystemID); err != nil {
 				w.WriteHeader(http.StatusUnprocessableEntity)
-				json.NewEncoder(w).Encode(apiMoResponse{Error: err.Error()})
+				writeJSON(w, apiMoResponse{Error: err.Error()})
 				return
 			}
-			json.NewEncoder(w).Encode(apiMoResponse{Ok: true})
+			writeJSON(w, apiMoResponse{Ok: true})
 		default:
 			w.Header().Set("Allow", "GET, POST")
 			w.WriteHeader(http.StatusMethodNotAllowed)
-			json.NewEncoder(w).Encode(apiMoResponse{Error: "method not allowed"})
+			writeJSON(w, apiMoResponse{Error: "method not allowed"})
 		}
+	}
+}
+
+// apiResetRequest's fields are pointers so the handler can tell "leave
+// this alone" (nil, the field was absent) apart from "set it to false/
+// zero" (present with that value) -- an empty/absent body changes
+// nothing but still resets state (see apiResetHandler).
+type apiResetRequest struct {
+	FailedSubmits         *bool `json:"failed_submits"`
+	FailedBinds           *bool `json:"failed_binds"`
+	DLRDelayMs            *int  `json:"dlr_delay_ms"`
+	EnquireLinkIntervalMs *int  `json:"enquire_link_interval_ms"`
+}
+
+type apiResetResponse struct {
+	Ok                    bool   `json:"ok"`
+	Error                 string `json:"error,omitempty"`
+	FailedSubmits         bool   `json:"failed_submits"`
+	FailedBinds           bool   `json:"failed_binds"`
+	DLRDelayMs            int64  `json:"dlr_delay_ms"`
+	EnquireLinkIntervalMs int64  `json:"enquire_link_interval_ms"`
+}
+
+// apiResetHandler clears all state Smsc has accumulated (see Smsc.Reset)
+// and, for whichever fields the request body sets, updates
+// FailedSubmits/FailedBinds/DLRDelay/EnquireLinkInterval first -- the
+// point is reusing one long-lived Smsc (e.g. one Testcontainers
+// container) across many independent test cases, each wanting its own
+// behavior, without restarting the process. An empty or absent body
+// still resets state, it just leaves the current config alone.
+func apiResetHandler(smsc *smppsandbox.Smsc) func(http.ResponseWriter, *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			writeJSON(w, apiResetResponse{Error: "method not allowed"})
+			return
+		}
+
+		var req apiResetRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+			w.WriteHeader(http.StatusBadRequest)
+			writeJSON(w, apiResetResponse{Error: "invalid JSON body: " + err.Error()})
+			return
+		}
+
+		if req.FailedSubmits != nil {
+			smsc.FailedSubmits = *req.FailedSubmits
+		}
+		if req.FailedBinds != nil {
+			smsc.FailedBinds = *req.FailedBinds
+		}
+		if req.DLRDelayMs != nil {
+			smsc.DLRDelay = time.Duration(*req.DLRDelayMs) * time.Millisecond
+		}
+		if req.EnquireLinkIntervalMs != nil {
+			smsc.EnquireLinkInterval = time.Duration(*req.EnquireLinkIntervalMs) * time.Millisecond
+		}
+
+		smsc.Reset()
+
+		writeJSON(w, apiResetResponse{
+			Ok:                    true,
+			FailedSubmits:         smsc.FailedSubmits,
+			FailedBinds:           smsc.FailedBinds,
+			DLRDelayMs:            smsc.DLRDelay.Milliseconds(),
+			EnquireLinkIntervalMs: smsc.EnquireLinkInterval.Milliseconds(),
+		})
 	}
 }

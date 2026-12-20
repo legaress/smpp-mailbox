@@ -56,6 +56,8 @@ const (
 	UNBIND_RESP       = 0x80000006
 	ENQUIRE_LINK      = 0x00000015
 	ENQUIRE_LINK_RESP = 0x80000015
+	DATA_SM           = 0x00000103
+	DATA_SM_RESP      = 0x80000103
 )
 
 // command status
@@ -67,6 +69,7 @@ const (
 	STS_INV_BIND_STS  = 0x00000004
 	STS_ALREADY_BOUND = 0x00000005
 	STS_SYS_ERROR     = 0x00000008
+	STS_BINDFAIL      = 0x0000000D // ESME_RBINDFAIL
 )
 
 // data coding
@@ -81,6 +84,7 @@ const (
 const (
 	TLV_RECEIPTED_MSG_ID = 0x001E
 	TLV_MESSAGE_STATE    = 0x0427
+	TLV_MESSAGE_PAYLOAD  = 0x0424
 )
 
 // Session is one bound SMPP connection, tracked in Smsc.Sessions keyed
@@ -123,6 +127,20 @@ type Smsc struct {
 	// the incoming PDU's own sequence_number (see FailedSubmits' doc
 	// comment for why).
 	submitCount atomic.Int32
+
+	// FailedBinds rejects every other bind request (counted internally,
+	// same deterministic-counter reasoning as FailedSubmits/submitCount)
+	// with ESME_RBINDFAIL, so a client under test can exercise its own
+	// bind-failure/retry handling.
+	FailedBinds bool
+	bindCount   atomic.Int32
+
+	// EnquireLinkInterval is how often a bound session gets an
+	// SMSC-initiated enquire_link, simulating a real SMSC's keepalive --
+	// otherwise nothing here ever gives a client's enquire_link/keepalive
+	// handling anything to respond to. Zero or negative disables it;
+	// NewSmsc defaults it to 30s.
+	EnquireLinkInterval time.Duration
 }
 
 // NewSmsc creates an Smsc ready for Listen+Serve (or Start). Embed it
@@ -132,7 +150,13 @@ type Smsc struct {
 // an inbound message to a bound session. failedSubmits sets
 // Smsc.FailedSubmits.
 func NewSmsc(failedSubmits bool) *Smsc {
-	return &Smsc{Sessions: sync.Map{}, FailedSubmits: failedSubmits, DLRDelay: 2 * time.Second, Outbox: NewOutbox()}
+	return &Smsc{
+		Sessions:            sync.Map{},
+		FailedSubmits:       failedSubmits,
+		DLRDelay:            2 * time.Second,
+		EnquireLinkInterval: 30 * time.Second,
+		Outbox:              NewOutbox(),
+	}
 }
 
 // Listen opens addr (e.g. ":2775", or "127.0.0.1:0" for an OS-assigned
@@ -188,6 +212,34 @@ func (smsc *Smsc) BoundSystemIds() []string {
 	return systemIds
 }
 
+// Reset clears every bit of state this Smsc has accumulated: the
+// Outbox, the FailedSubmits/FailedBinds deterministic counters
+// (submitCount/bindCount), and every currently bound session (each
+// one's connection is closed, which makes its own
+// handleSmppConnection goroutine exit and clean up on its own --
+// Reset doesn't wait for that, it just removes them from Sessions
+// immediately so BoundSystemIds reflects the reset right away).
+//
+// It does not touch FailedSubmits, FailedBinds, DLRDelay, or
+// EnquireLinkInterval -- those are plain exported fields a Go caller
+// can already set directly; Reset is about state that accumulates
+// over time, not configuration. The point is reusing one long-lived
+// Smsc (e.g. one Testcontainers container) across many independent
+// test cases without restarting the process: a stale bound session or
+// a FailedSubmits parity left over from a previous test case would
+// otherwise leak into the next one.
+func (smsc *Smsc) Reset() {
+	smsc.Outbox.Clear()
+	smsc.submitCount.Store(0)
+	smsc.bindCount.Store(0)
+	smsc.Sessions.Range(func(key, value any) bool {
+		sess := value.(Session)
+		sess.Conn.Close()
+		smsc.Sessions.Delete(key)
+		return true
+	})
+}
+
 // SendMoMessage simulates a handset sending an SMS: it delivers message
 // (as one or more deliver_sm PDUs, split and UCS2-encoded if it's too
 // long for a single PDU) to the session bound as systemId, from sender
@@ -207,12 +259,12 @@ func (smsc *Smsc) SendMoMessage(sender, recipient, message, systemId string) err
 
 	if session == nil {
 		slog.Warn("cannot send MO message: no bound session found", "system_id", systemId)
-		return fmt.Errorf("No session found for systemId: [%s]", systemId)
+		return fmt.Errorf("no session found for systemId: [%s]", systemId)
 	}
 
 	if !session.ReceiveMo {
 		slog.Warn("cannot send MO message: session cannot receive MO", "system_id", systemId)
-		return fmt.Errorf("Only RECEIVER and TRANSCEIVER sessions could receive MO messages")
+		return fmt.Errorf("only RECEIVER and TRANSCEIVER sessions could receive MO messages")
 	}
 
 	udhParts := toUdhParts(toUcs2Coding(message))
@@ -225,7 +277,7 @@ func (smsc *Smsc) SendMoMessage(sender, recipient, message, systemId string) err
 		pdu := deliverSmPDU(sender, recipient, udhParts[i], CODING_UCS2, newSeqNum(), esmClass, tlvs)
 		if _, err := session.Conn.Write(pdu); err != nil {
 			slog.Warn("cannot send MO message: network error", "system_id", systemId, "error", err)
-			return fmt.Errorf("Cannot send MO message. Network error")
+			return fmt.Errorf("cannot send MO message: network error")
 		}
 	}
 	slog.Info("MO message sent", "system_id", systemId, "sender", sender, "recipient", recipient)
@@ -233,6 +285,74 @@ func (smsc *Smsc) SendMoMessage(sender, recipient, message, systemId string) err
 }
 
 // how to convert ints to and from bytes https://golang.org/pkg/encoding/binary/
+
+// acceptOrRejectSubmission is the shared tail of submit_sm and data_sm
+// handling: both are "submit a message, maybe get a DLR" in everything
+// but wire format (data_sm just has fewer mandatory fields and no
+// short_message), so they share one FailedSubmits/Outbox/DLR path
+// instead of duplicating it. respCmdId is SUBMIT_SM_RESP or
+// DATA_SM_RESP -- the rejected case reuses it too, just with
+// STS_SYS_ERROR instead of STS_OK, same as a real SMSC would.
+func acceptOrRejectSubmission(smsc *Smsc, conn net.Conn, systemId string, seqNum, respCmdId uint32, srcAddr, destAddr string, registeredDlr byte, msgText, msgCoding string) []byte {
+	msgId := strconv.Itoa(rand.Int())
+
+	// rejectThis is based on an internal count of submissions this Smsc
+	// has seen, not the incoming PDU's own sequence_number: a client's
+	// sequence_number isn't necessarily "one more per submission" --
+	// some SMPP client libraries draw from the same counter for other
+	// PDUs too (e.g. the buffer allocated to receive each response), so
+	// "every even sequence_number" can end up never true (or always
+	// true) for a given client/session, independently of how many times
+	// it actually submitted something. Counting submissions ourselves
+	// is deterministic regardless of what the client does with its own
+	// sequence numbers.
+	submitN := smsc.submitCount.Add(1)
+	rejectThis := smsc.FailedSubmits && submitN%2 == 0
+
+	outboxMsg := &SentMessage{
+		ID:           msgId,
+		Time:         time.Now(),
+		SystemID:     systemId,
+		Source:       srcAddr,
+		Dest:         destAddr,
+		Text:         msgText,
+		Coding:       msgCoding,
+		Rejected:     rejectThis,
+		DlrRequested: registeredDlr != 0,
+	}
+	if !rejectThis && registeredDlr != 0 {
+		outboxMsg.DlrStatus = "pending"
+	}
+	smsc.Outbox.Add(outboxMsg)
+
+	if rejectThis {
+		return headerPDU(respCmdId, STS_SYS_ERROR, seqNum)
+	}
+
+	respBytes := stringBodyPDU(respCmdId, STS_OK, seqNum, msgId)
+	if registeredDlr != 0 {
+		dlrDelay := smsc.DLRDelay
+		if dlrDelay <= 0 {
+			dlrDelay = 2 * time.Second
+		}
+		go func() {
+			time.Sleep(dlrDelay)
+			now := time.Now()
+			dlr := deliveryReceiptPDU(destAddr, srcAddr, msgId, now, now, smsc.FailedSubmits)
+			dlrStatus := "delivered"
+			if smsc.FailedSubmits {
+				dlrStatus = "undeliverable"
+			}
+			smsc.Outbox.UpdateDLR(msgId, dlrStatus, now)
+			if _, err := conn.Write(dlr); err != nil {
+				slog.Warn("error sending delivery receipt", "system_id", systemId, "error", err)
+				return
+			}
+			slog.Info("delivery receipt sent", "message_id", msgId, "system_id", systemId, "status", dlrStatus)
+		}()
+	}
+	return respBytes
+}
 
 // logConnClosed logs a connection ending: an EOF is just the client
 // disconnecting (routine), anything else is a protocol/network error
@@ -245,14 +365,35 @@ func logConnClosed(systemId string, err error) {
 	slog.Warn("closing connection: read error", "system_id", systemId, "error", err)
 }
 
-func handleSmppConnection(smsc *Smsc, conn net.Conn) {
+// safeConn serializes writes to the underlying net.Conn. A session's
+// connection can get written to from several goroutines at once -- the
+// read loop's own responses, a submit_sm's delivery-receipt goroutine,
+// the keepalive goroutine below, and SendMoMessage, all independently --
+// and net.Conn makes no guarantee that concurrent Write calls won't
+// interleave mid-PDU. Every writer goes through this instead of the raw
+// conn.
+type safeConn struct {
+	net.Conn
+	mu sync.Mutex
+}
+
+func (c *safeConn) Write(b []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.Conn.Write(b)
+}
+
+func handleSmppConnection(smsc *Smsc, rawConn net.Conn) {
+	conn := &safeConn{Conn: rawConn}
 	sessionId := rand.Int()
 	systemId := "anonymous"
 	bound := false
 	receiver := false
+	stopKeepalive := make(chan struct{})
 
 	defer smsc.Sessions.Delete(sessionId)
 	defer conn.Close()
+	defer close(stopKeepalive)
 
 	for {
 		// read PDU header
@@ -293,15 +434,28 @@ func handleSmppConnection(smsc *Smsc, conn net.Conn) {
 
 				respCmdId := 2147483648 + cmdId // hack to calc resp cmd id
 
+				// rejectThisBind mirrors rejectThis below (see its doc
+				// comment for why it's an internal counter and not
+				// something content-based like the client's system_id):
+				// FailedBinds lets a client under test exercise its own
+				// bind-failure/retry handling, deterministically, the
+				// same way FailedSubmits does for submit_sm.
+				bindN := smsc.bindCount.Add(1)
+				rejectThisBind := smsc.FailedBinds && bindN%2 == 0
+
 				if bound {
 					respBytes = headerPDU(respCmdId, STS_ALREADY_BOUND, seqNum)
 					slog.Warn("already has a bound session", "system_id", systemId)
+				} else if rejectThisBind {
+					respBytes = headerPDU(respCmdId, STS_BINDFAIL, seqNum)
+					slog.Warn("bind rejected (FailedBinds)", "system_id", systemId)
 				} else {
 					receiveMo := cmdId == BIND_RECEIVER || cmdId == BIND_TRANSCEIVER
 					smsc.Sessions.Store(sessionId, Session{systemId, conn, receiveMo})
 					respBytes = stringBodyPDU(respCmdId, STS_OK, seqNum, "smpp-sandbox")
 					bound = true
 					receiver = cmdId == BIND_RECEIVER
+					go runKeepalive(smsc, conn, systemId, stopKeepalive)
 				}
 			}
 		case UNBIND: // unbind request
@@ -366,7 +520,13 @@ func handleSmppConnection(smsc *Smsc, conn net.Conn) {
 				}
 				destAddr := string(pduBody[idxCounter : idxCounter+destAddrEndIdx])
 				idxCounter = idxCounter + destAddrEndIdx
-				idxCounter = idxCounter + 4 // skip esm_class, protocol_id, priority_flag
+				esmClassIdx := idxCounter + 1 // right after destAddr's null terminator
+				if esmClassIdx >= len(pduBody) {
+					respBytes = headerPDU(GENERIC_NACK, STS_INV_CMD_LEN, seqNum)
+					break
+				}
+				esmClass := pduBody[esmClassIdx]
+				idxCounter = idxCounter + 4 // skip null term, esm_class, protocol_id, priority_flag
 				if idxCounter >= len(pduBody) {
 					respBytes = headerPDU(GENERIC_NACK, STS_INV_CMD_LEN, seqNum)
 					break
@@ -398,85 +558,104 @@ func handleSmppConnection(smsc *Smsc, conn net.Conn) {
 
 				// Fields after registered_delivery: replace_if_present_flag
 				// (1), data_coding (1), sm_default_msg_id (1), sm_length
-				// (1), short_message (sm_length bytes). Parsed leniently
-				// (just for the outbox display below) -- a missing or
-				// truncated short_message isn't a protocol error worth
-				// NACKing over, it just means an empty Text in the outbox.
+				// (1), short_message (sm_length bytes), then any optional
+				// TLV parameters. Parsed leniently (just for the outbox
+				// display below) -- a missing or truncated short_message
+				// isn't a protocol error worth NACKing over, it just
+				// means an empty Text in the outbox.
 				var msgText, msgCoding string
 				smLengthIdx := idxCounter + 5
 				if smLengthIdx < len(pduBody) {
 					dataCoding := pduBody[idxCounter+3]
 					smLen := int(pduBody[smLengthIdx])
 					smStart := smLengthIdx + 1
-					if smStart+smLen <= len(pduBody) {
-						msgText = decodeShortMessage(pduBody[smStart:smStart+smLen], dataCoding)
+					tlvStart := smStart + smLen
+					if tlvStart <= len(pduBody) {
+						if smLen > 0 {
+							msgText = decodeShortMessage(stripUdh(pduBody[smStart:tlvStart], esmClass), dataCoding)
+						}
+						// Some clients send a long message via the
+						// message_payload optional parameter instead of
+						// short_message (sm_length=0) -- it's meant to be
+						// the one actually carrying the content when
+						// present, so it takes priority over (the then
+						// presumably empty) short_message.
+						if payload, ok := findTLV(pduBody[tlvStart:], TLV_MESSAGE_PAYLOAD); ok {
+							msgText = decodeShortMessage(payload, dataCoding)
+						}
 					}
 					msgCoding = codingLabel(dataCoding)
 				}
 
-				// prepare submit_sm_resp
-				msgId := strconv.Itoa(rand.Int())
-
-				// rejectThis is based on an internal count of submit_sm
-				// PDUs this Smsc has seen, not the incoming PDU's own
-				// sequence_number: a client's sequence_number isn't
-				// necessarily "one more per submit_sm" -- some SMPP
-				// client libraries draw from the same counter for other
-				// PDUs too (e.g. the buffer allocated to receive each
-				// response), so "every even sequence_number" can end up
-				// never true (or always true) for a given client/session,
-				// independently of how many times it actually called
-				// submit_sm. Counting submits ourselves is deterministic
-				// regardless of what the client does with its own
-				// sequence numbers.
-				submitN := smsc.submitCount.Add(1)
-				rejectThis := smsc.FailedSubmits && submitN%2 == 0
-
-				outboxMsg := &SentMessage{
-					ID:           msgId,
-					Time:         time.Now(),
-					SystemID:     systemId,
-					Source:       srcAddr,
-					Dest:         destAddr,
-					Text:         msgText,
-					Coding:       msgCoding,
-					Rejected:     rejectThis,
-					DlrRequested: registeredDlr != 0,
+				respBytes = acceptOrRejectSubmission(smsc, conn, systemId, seqNum, SUBMIT_SM_RESP, srcAddr, destAddr, registeredDlr, msgText, msgCoding)
+			}
+		case DATA_SM: // data_sm -- submit_sm's leaner sibling: same "submit a message, maybe get a DLR" idea, fewer mandatory fields, and its content (if any) only ever travels via the message_payload optional parameter, never a short_message field.
+			{
+				pduBody := make([]byte, cmdLen-16)
+				if _, err := io.ReadFull(conn, pduBody); err != nil {
+					slog.Warn("error reading data_sm body, closing connection", "system_id", systemId, "error", err)
+					return
 				}
-				if !rejectThis && registeredDlr != 0 {
-					outboxMsg.DlrStatus = "pending"
-				}
-				smsc.Outbox.Add(outboxMsg)
+				slog.Info("data_sm", "system_id", systemId)
 
-				if rejectThis {
-					// return error response
-					respBytes = headerPDU(SUBMIT_SM_RESP, STS_SYS_ERROR, seqNum)
-				} else {
-					respBytes = stringBodyPDU(SUBMIT_SM_RESP, STS_OK, seqNum, msgId)
-					// send DLR if necessary
-					if registeredDlr != 0 {
-						dlrDelay := smsc.DLRDelay
-						if dlrDelay <= 0 {
-							dlrDelay = 2 * time.Second
-						}
-						go func() {
-							time.Sleep(dlrDelay)
-							now := time.Now()
-							dlr := deliveryReceiptPDU(destAddr, srcAddr, msgId, now, now, smsc.FailedSubmits)
-							dlrStatus := "delivered"
-							if smsc.FailedSubmits {
-								dlrStatus = "undeliverable"
-							}
-							smsc.Outbox.UpdateDLR(msgId, dlrStatus, now)
-							if _, err := conn.Write(dlr); err != nil {
-								slog.Warn("error sending delivery receipt", "system_id", systemId, "error", err)
-								return
-							} else {
-								slog.Info("delivery receipt sent", "message_id", msgId, "system_id", systemId, "status", dlrStatus)
-							}
-						}()
-					}
+				if receiver {
+					respBytes = headerPDU(DATA_SM_RESP, STS_INV_BIND_STS, seqNum)
+					slog.Warn("data_sm rejected: RECEIVER sessions cannot send requests", "system_id", systemId)
+					break
 				}
+
+				idxCounter := 0
+				nullTerm := byte(0)
+
+				srvTypeEndIdx := bytes.IndexByte(pduBody, nullTerm)
+				if srvTypeEndIdx == -1 {
+					respBytes = headerPDU(GENERIC_NACK, STS_INVALID_CMD, seqNum)
+					break
+				}
+				idxCounter = idxCounter + srvTypeEndIdx
+				idxCounter = idxCounter + 3 // skip null term, src ton and npi
+				if idxCounter >= len(pduBody) {
+					respBytes = headerPDU(GENERIC_NACK, STS_INV_CMD_LEN, seqNum)
+					break
+				}
+
+				srcAddrEndIdx := bytes.IndexByte(pduBody[idxCounter:], nullTerm)
+				if srcAddrEndIdx == -1 {
+					respBytes = headerPDU(GENERIC_NACK, STS_INVALID_CMD, seqNum)
+					break
+				}
+				srcAddr := string(pduBody[idxCounter : idxCounter+srcAddrEndIdx])
+				idxCounter = idxCounter + srcAddrEndIdx
+				idxCounter = idxCounter + 3 // skip null term, dest ton and npi
+				if idxCounter >= len(pduBody) {
+					respBytes = headerPDU(GENERIC_NACK, STS_INV_CMD_LEN, seqNum)
+					break
+				}
+
+				destAddrEndIdx := bytes.IndexByte(pduBody[idxCounter:], nullTerm)
+				if destAddrEndIdx == -1 {
+					respBytes = headerPDU(GENERIC_NACK, STS_INVALID_CMD, seqNum)
+					break
+				}
+				destAddr := string(pduBody[idxCounter : idxCounter+destAddrEndIdx])
+				idxCounter = idxCounter + destAddrEndIdx // now at destAddr's null terminator
+				dataCodingIdx := idxCounter + 3          // null term, esm_class, registered_delivery, then data_coding
+				if dataCodingIdx >= len(pduBody) {
+					respBytes = headerPDU(GENERIC_NACK, STS_INV_CMD_LEN, seqNum)
+					break
+				}
+				esmClass := pduBody[idxCounter+1]
+				registeredDlr := pduBody[idxCounter+2]
+				dataCoding := pduBody[dataCodingIdx]
+				idxCounter = dataCodingIdx + 1
+
+				var msgText string
+				if payload, ok := findTLV(pduBody[idxCounter:], TLV_MESSAGE_PAYLOAD); ok {
+					msgText = decodeShortMessage(stripUdh(payload, esmClass), dataCoding)
+				}
+				msgCoding := codingLabel(dataCoding)
+
+				respBytes = acceptOrRejectSubmission(smsc, conn, systemId, seqNum, DATA_SM_RESP, srcAddr, destAddr, registeredDlr, msgText, msgCoding)
 			}
 		case DELIVER_SM_RESP: // deliver_sm_resp
 			{
@@ -488,6 +667,17 @@ func handleSmppConnection(smsc *Smsc, conn net.Conn) {
 					}
 				}
 				slog.Debug("deliver_sm_resp", "system_id", systemId)
+			}
+		case ENQUIRE_LINK_RESP: // reply to an SMSC-initiated enquire_link (see runKeepalive) -- no response needed
+			{
+				if cmdLen > 16 {
+					buf := make([]byte, cmdLen-16)
+					if _, err := io.ReadFull(conn, buf); err != nil {
+						slog.Warn("error reading enquire_link_resp, closing connection", "system_id", systemId, "error", err)
+						return
+					}
+				}
+				slog.Debug("enquire_link_resp", "system_id", systemId)
 			}
 		default:
 			{
@@ -504,6 +694,15 @@ func handleSmppConnection(smsc *Smsc, conn net.Conn) {
 			}
 		}
 
+		// respBytes is nil for PDUs that don't get a response at all
+		// (deliver_sm_resp, enquire_link_resp -- both are themselves a
+		// response to something the SMSC sent). A nil/empty Write is a
+		// harmless no-op on a real TCP conn, but it's still not what's
+		// meant here, and net.Pipe (used in tests) actually blocks on
+		// it waiting for a reader that was never going to come.
+		if respBytes == nil {
+			continue
+		}
 		if _, err := conn.Write(respBytes); err != nil {
 			slog.Warn("error sending response, closing connection", "system_id", systemId, "error", err)
 			return
@@ -520,6 +719,35 @@ const maxCommandLength = 1 << 17
 // uint32 could fall outside this range.
 func newSeqNum() int {
 	return rand.Intn(0x7FFFFFFF) + 1
+}
+
+// runKeepalive periodically writes an SMSC-initiated enquire_link to
+// conn until stop is closed (the connection handler returning, however
+// that happens) or a write fails. A real SMSC does this to idle
+// sessions; without it, nothing here ever gives a client's own
+// enquire_link/keepalive handling anything to actually respond to. The
+// response (enquire_link_resp) is read back by the connection's normal
+// read loop, not here -- see the ENQUIRE_LINK_RESP case.
+func runKeepalive(smsc *Smsc, conn net.Conn, systemId string, stop <-chan struct{}) {
+	interval := smsc.EnquireLinkInterval
+	if interval <= 0 {
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			pdu := headerPDU(ENQUIRE_LINK, STS_OK, uint32(newSeqNum()))
+			if _, err := conn.Write(pdu); err != nil {
+				slog.Warn("error sending keepalive enquire_link, stopping", "system_id", systemId, "error", err)
+				return
+			}
+			slog.Debug("keepalive enquire_link sent", "system_id", systemId)
+		}
+	}
 }
 
 func headerPDU(cmdId, cmdSts, seqNum uint32) []byte {
@@ -641,15 +869,58 @@ func deliverSmPDU(sender, recipient string, shortMessage []byte, coding byte, se
 
 // decodeShortMessage decodes a submit_sm's short_message bytes into text
 // for the outbox display, based on its data_coding. Only UCS2 and the
-// GSM default/ASCII case are handled -- good enough for a "stupid"
-// simulator's UI, not a full GSM 03.38 decoder. Note this does not strip
-// a leading UDH (present when esm_class signals a concatenated part),
-// so concatenated submits will show a few garbled leading characters.
+// GSM default/ASCII case are handled -- good enough for a dev-tool's
+// UI, not a full GSM 03.38 decoder. Callers strip any leading UDH
+// first (see stripUdh); this function itself has no idea whether one
+// was present.
 func decodeShortMessage(b []byte, dataCoding byte) string {
 	if dataCoding == CODING_UCS2 {
 		return decodeUcs2(b)
 	}
 	return string(b)
+}
+
+// stripUdh drops a submit_sm's leading User Data Header from b -- the
+// first byte is UDHL (the header's own length, excluding itself),
+// followed by that many bytes of header data (e.g. the concatenation
+// reference/part-count/part-number for a multipart message) -- when
+// esmClass signals one is present (bit 0x40, the UDHI flag). Without
+// this, a concatenated submit_sm's decoded text starts with a few
+// garbled bytes of header instead of the message itself. Returns b
+// unchanged if the UDHI flag isn't set, b is empty, or the claimed
+// UDHL doesn't actually fit in b (malformed rather than guessed at).
+func stripUdh(b []byte, esmClass byte) []byte {
+	const udhiFlag = 0x40
+	if esmClass&udhiFlag == 0 || len(b) == 0 {
+		return b
+	}
+	udhl := int(b[0])
+	if 1+udhl > len(b) {
+		return b
+	}
+	return b[1+udhl:]
+}
+
+// findTLV looks for an optional parameter with tag wantTag in buf -- a
+// sequence of tag(2 octets)+length(2 octets)+value(length octets)
+// entries, as found after submit_sm's mandatory fields -- and returns
+// its value if present. Stops (returning not-found) at the first entry
+// that claims a length longer than what's left of buf, rather than
+// guessing.
+func findTLV(buf []byte, wantTag uint16) ([]byte, bool) {
+	for len(buf) >= 4 {
+		tag := binary.BigEndian.Uint16(buf[0:2])
+		length := int(binary.BigEndian.Uint16(buf[2:4]))
+		if 4+length > len(buf) {
+			return nil, false
+		}
+		value := buf[4 : 4+length]
+		if tag == wantTag {
+			return value, true
+		}
+		buf = buf[4+length:]
+	}
+	return nil, false
 }
 
 func decodeUcs2(b []byte) string {

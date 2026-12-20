@@ -1,0 +1,90 @@
+name: Release binaries
+
+# This is separate from docker-publish.yml (which also triggers on the
+# same v*.*.* tags) on purpose: Docker vs. plain binaries are two
+# different distribution channels for people who don't want the other,
+# and keeping them in separate files means either one can fail/be
+# re-run without touching the other.
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: darwin
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      # CGO_ENABLED=0: same reasoning as the Dockerfile -- no cgo
+      # dependencies anywhere in this module, so every GOOS/GOARCH here
+      # cross-compiles natively from one ubuntu-latest runner, no
+      # per-target toolchain or emulation needed.
+      - name: Build
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: 0
+        run: |
+          mkdir -p dist
+          ext=""
+          if [ "${{ matrix.goos }}" = "windows" ]; then ext=".exe"; fi
+          name="smpp-sandbox-${{ matrix.goos }}-${{ matrix.goarch }}${ext}"
+          go build -o "dist/$name" ./cmd/smpp-sandbox
+          echo "ARTIFACT_NAME=$name" >> "$GITHUB_ENV"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: smpp-sandbox-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/${{ env.ARTIFACT_NAME }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    # workflow_dispatch has no tag to name a release after -- it's there
+    # so the build matrix (does every GOOS/GOARCH still compile) can be
+    # re-run on demand without also trying to cut a release from a
+    # branch ref.
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all built binaries
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: smpp-sandbox-*
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum * > checksums.txt
+
+      - name: Create GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" dist/* --generate-notes

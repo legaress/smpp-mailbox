@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/legaress/smpp-sandbox"
+	smppsandbox "github.com/legaress/smpp-sandbox"
 	"github.com/legaress/smpp-sandbox/internal/web"
 )
 
@@ -20,9 +20,10 @@ func main() {
 
 	smscPort := getPort("SMSC_PORT", 2775)
 	webPort := getPort("WEB_PORT", 12775)
-	failedSubmits := "true" == os.Getenv("FAILED_SUBMITS")
+	failedSubmits := os.Getenv("FAILED_SUBMITS") == "true"
 
 	smsc := smppsandbox.NewSmsc(failedSubmits)
+	smsc.FailedBinds = os.Getenv("FAILED_BINDS") == "true"
 	if ms := os.Getenv("DLR_DELAY_MS"); ms != "" {
 		n, err := strconv.Atoi(ms)
 		if err != nil || n < 0 {
@@ -30,6 +31,14 @@ func main() {
 			os.Exit(1)
 		}
 		smsc.DLRDelay = time.Duration(n) * time.Millisecond
+	}
+	if ms := os.Getenv("ENQUIRE_LINK_INTERVAL_MS"); ms != "" {
+		n, err := strconv.Atoi(ms)
+		if err != nil {
+			slog.Error("invalid ENQUIRE_LINK_INTERVAL_MS", "value", ms)
+			os.Exit(1)
+		}
+		smsc.EnquireLinkInterval = time.Duration(n) * time.Millisecond
 	}
 
 	// Bind both ports up front, synchronously, so a failure to bind
