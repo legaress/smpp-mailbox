@@ -16,6 +16,10 @@ import (
 var wg sync.WaitGroup
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		os.Exit(runHealthcheck())
+	}
+
 	setupLogger()
 
 	smscPort := getPort("SMSC_PORT", 2775)

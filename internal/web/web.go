@@ -32,21 +32,31 @@ var templatesFS embed.FS
 
 var pageTemplates = template.Must(template.ParseFS(templatesFS, "templates/*.html"))
 
-// FAVICON_DATA_URI is a tiny inline speech-bubble SVG (U+1F4AC), percent-
+// FAVICON_DATA_URI is a tiny inline envelope SVG (the same Tabler "mail"
+// icon paths as the Dockerfile's dev.dozzle.icon/io.artifacthub.package.
+// logo-url labels, minus their broadcast-wave accent, which turned into an
+// illegible blur at 16x16 -- a favicon has to read at that size), percent-
 // encoded so it doesn't depend on the document's assumed charset. Kept as
 // a Go constant rather than a file -- it's a one-line attribute value,
 // not a page asset -- and works unmodified under the distroless image,
 // which has no static files besides the binary. It's only the *initial*
 // favicon; static/messages.js redraws over it on a <canvas> once loaded
 // to add the unread-count badge.
-const FAVICON_DATA_URI = `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%92%AC%3C/text%3E%3C/svg%3E`
+const FAVICON_DATA_URI = `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232969c9' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 7a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10z'/%3E%3Cpath d='M3 7l9 6l9 -6'/%3E%3C/svg%3E`
 
 type Server struct {
 	Smsc *smppsandbox.Smsc
 }
 
 type appTplVars struct {
-	Favicon string
+	// template.URL, not string: html/template's URL-attribute filter
+	// replaces any plain string value in an href with the "#ZgotmplZ"
+	// sentinel for a data: scheme, since it has no way to know the
+	// constant is developer-authored and not attacker input. template.URL
+	// marks it as trusted so the actual favicon renders instead of that
+	// sentinel -- caught by rendering the real page in a test and
+	// checking the href that comes out, not just the Go source.
+	Favicon template.URL
 }
 
 func NewServer(smsc *smppsandbox.Smsc) Server {

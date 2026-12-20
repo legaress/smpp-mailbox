@@ -280,7 +280,7 @@ state shouldn't affect what a first viewer saw. The `inbox` store keeps
 a `readIds` set in `localStorage` (`smpp-sandbox-read-ids`), drives the
 Unread stat and the bold-unread-row styling, and feeds `updateFavicon()`,
 which writes `(N) ` into `document.title` (base title is just "SMPP
-Sandbox") and draws a red badge over the speech-bubble favicon on a
+Sandbox") and draws a red badge over the envelope favicon on a
 `<canvas>` (`toDataURL` into the `<link id="favicon">`'s `href`) -- both
 recomputed on every `refresh()` and every `markRead()`, regardless of
 which view is active (see above).
