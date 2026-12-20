@@ -659,34 +659,22 @@ func handleSmppConnection(smsc *Smsc, rawConn net.Conn) {
 			}
 		case DELIVER_SM_RESP: // deliver_sm_resp
 			{
-				if cmdLen > 16 {
-					buf := make([]byte, cmdLen-16)
-					if _, err := io.ReadFull(conn, buf); err != nil {
-						slog.Warn("error reading deliver_sm_resp, closing connection", "system_id", systemId, "error", err)
-						return
-					}
+				if !drainBody(conn, cmdLen, systemId, "deliver_sm_resp") {
+					return
 				}
 				slog.Debug("deliver_sm_resp", "system_id", systemId)
 			}
 		case ENQUIRE_LINK_RESP: // reply to an SMSC-initiated enquire_link (see runKeepalive) -- no response needed
 			{
-				if cmdLen > 16 {
-					buf := make([]byte, cmdLen-16)
-					if _, err := io.ReadFull(conn, buf); err != nil {
-						slog.Warn("error reading enquire_link_resp, closing connection", "system_id", systemId, "error", err)
-						return
-					}
+				if !drainBody(conn, cmdLen, systemId, "enquire_link_resp") {
+					return
 				}
 				slog.Debug("enquire_link_resp", "system_id", systemId)
 			}
 		default:
 			{
-				if cmdLen > 16 {
-					buf := make([]byte, cmdLen-16)
-					if _, err := io.ReadFull(conn, buf); err != nil {
-						slog.Warn("error reading pdu, closing connection", "system_id", systemId, "error", err)
-						return
-					}
+				if !drainBody(conn, cmdLen, systemId, "pdu") {
+					return
 				}
 				slog.Warn("unsupported pdu", "command_id", cmdId, "system_id", systemId)
 				// generic nack packet with status "Invalid Command ID"
@@ -708,6 +696,22 @@ func handleSmppConnection(smsc *Smsc, rawConn net.Conn) {
 			return
 		}
 	}
+}
+
+// drainBody reads and discards the part of a PDU body beyond the 16-byte
+// header (used for PDUs whose fields we don't care about, just that the
+// stream stays in sync for the next PDU). Returns false if the caller
+// should abort the connection.
+func drainBody(conn net.Conn, cmdLen uint32, systemId, what string) bool {
+	if cmdLen <= 16 {
+		return true
+	}
+	buf := make([]byte, cmdLen-16)
+	if _, err := io.ReadFull(conn, buf); err != nil {
+		slog.Warn("error reading "+what+", closing connection", "system_id", systemId, "error", err)
+		return false
+	}
+	return true
 }
 
 // maxCommandLength is an upper bound for command_length of incoming PDUs

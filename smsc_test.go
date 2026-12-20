@@ -429,6 +429,19 @@ func buildBindBody(systemId string) []byte {
 	return body
 }
 
+// doBind sends a bind_transceiver for systemId over client and reads back
+// its bind_resp, failing the test if it doesn't arrive.
+func doBind(t *testing.T, client net.Conn, systemId string) {
+	t.Helper()
+	body := buildBindBody(systemId)
+	client.Write(append(pduHeader(uint32(16+len(body)), BIND_TRANSCEIVER, 1), body...))
+	client.SetReadDeadline(time.Now().Add(2 * time.Second))
+	bindResp := make([]byte, 16+len("smpp-sandbox")+1)
+	if _, err := io.ReadFull(client, bindResp); err != nil {
+		t.Fatalf("no bind_resp: %v", err)
+	}
+}
+
 // TestFailedBindsRejectsEveryOtherBind mirrors
 // TestFailedSubmitsRejectsEveryOtherSubmit, for bind requests instead
 // of submit_sm: FailedBinds should reject every other bind
@@ -489,13 +502,7 @@ func TestKeepaliveSendsEnquireLink(t *testing.T) {
 		<-done
 	}()
 
-	bindBody := buildBindBody("client")
-	client.Write(append(pduHeader(uint32(16+len(bindBody)), BIND_TRANSCEIVER, 1), bindBody...))
-	client.SetReadDeadline(time.Now().Add(2 * time.Second))
-	bindResp := make([]byte, 16+len("smpp-sandbox")+1)
-	if _, err := io.ReadFull(client, bindResp); err != nil {
-		t.Fatalf("no bind_resp: %v", err)
-	}
+	doBind(t, client, "client")
 
 	// The next PDU, unprompted, should be the SMSC's own keepalive.
 	client.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
@@ -620,13 +627,7 @@ func TestResetClearsStateAndDisconnectsSessions(t *testing.T) {
 			<-done
 		}()
 
-		bindBody := buildBindBody("resetclient")
-		client.Write(append(pduHeader(uint32(16+len(bindBody)), BIND_TRANSCEIVER, 1), bindBody...))
-		client.SetReadDeadline(time.Now().Add(2 * time.Second))
-		bindResp := make([]byte, 16+len("smpp-sandbox")+1)
-		if _, err := io.ReadFull(client, bindResp); err != nil {
-			t.Fatalf("no bind_resp: %v", err)
-		}
+		doBind(t, client, "resetclient")
 
 		body := buildSubmitSmBody(0x00, CODING_DEFAULT, []byte("hi"))
 		client.Write(append(pduHeader(uint32(16+len(body)), SUBMIT_SM, seq), body...))
@@ -654,13 +655,7 @@ func TestResetClearsStateAndDisconnectsSessions(t *testing.T) {
 		handleSmppConnection(smsc, server)
 		close(done)
 	}()
-	bindBody := buildBindBody("stillbound")
-	client.Write(append(pduHeader(uint32(16+len(bindBody)), BIND_TRANSCEIVER, 1), bindBody...))
-	client.SetReadDeadline(time.Now().Add(2 * time.Second))
-	bindResp := make([]byte, 16+len("smpp-sandbox")+1)
-	if _, err := io.ReadFull(client, bindResp); err != nil {
-		t.Fatalf("no bind_resp: %v", err)
-	}
+	doBind(t, client, "stillbound")
 	if ids := smsc.BoundSystemIds(); len(ids) != 1 {
 		t.Fatalf("expected 1 bound session before reset, got %v", ids)
 	}

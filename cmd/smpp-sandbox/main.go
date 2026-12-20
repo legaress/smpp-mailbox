@@ -24,21 +24,11 @@ func main() {
 
 	smsc := smppsandbox.NewSmsc(failedSubmits)
 	smsc.FailedBinds = os.Getenv("FAILED_BINDS") == "true"
-	if ms := os.Getenv("DLR_DELAY_MS"); ms != "" {
-		n, err := strconv.Atoi(ms)
-		if err != nil || n < 0 {
-			slog.Error("invalid DLR_DELAY_MS", "value", ms)
-			os.Exit(1)
-		}
-		smsc.DLRDelay = time.Duration(n) * time.Millisecond
+	if d, ok := getDurationMs("DLR_DELAY_MS", true); ok {
+		smsc.DLRDelay = d
 	}
-	if ms := os.Getenv("ENQUIRE_LINK_INTERVAL_MS"); ms != "" {
-		n, err := strconv.Atoi(ms)
-		if err != nil {
-			slog.Error("invalid ENQUIRE_LINK_INTERVAL_MS", "value", ms)
-			os.Exit(1)
-		}
-		smsc.EnquireLinkInterval = time.Duration(n) * time.Millisecond
+	if d, ok := getDurationMs("ENQUIRE_LINK_INTERVAL_MS", false); ok {
+		smsc.EnquireLinkInterval = d
 	}
 
 	// Bind both ports up front, synchronously, so a failure to bind
@@ -70,6 +60,23 @@ func main() {
 	}()
 
 	wg.Wait()
+}
+
+// getDurationMs parses envVar as a millisecond duration. ok is false when
+// the var is unset. rejectNegative controls whether a negative value is
+// treated as invalid input (as for DLR_DELAY_MS) or a valid value (as for
+// ENQUIRE_LINK_INTERVAL_MS, where negative/zero disables the keepalive).
+func getDurationMs(envVar string, rejectNegative bool) (d time.Duration, ok bool) {
+	ms := os.Getenv(envVar)
+	if ms == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(ms)
+	if err != nil || (rejectNegative && n < 0) {
+		slog.Error("invalid "+envVar, "value", ms)
+		os.Exit(1)
+	}
+	return time.Duration(n) * time.Millisecond, true
 }
 
 func getPort(envVar string, defVal int) int {
