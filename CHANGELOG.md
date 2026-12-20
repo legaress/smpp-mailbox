@@ -7,6 +7,15 @@ All notable changes to this fork are documented here. Format follows
 
 ### Added
 
+- `docker-publish.yml` now also syncs `README.md` (and a short
+  description) to the Docker Hub repository page via
+  `peter-evans/dockerhub-description`, since that page reads its own
+  separate "Description"/"Full description" fields -- not the
+  `docker/metadata-action` OCI labels baked into the image itself,
+  which Docker Hub's page doesn't read at all. "Categories" has no
+  API/Action equivalent (Docker Hub's own public OpenAPI spec lists it
+  read-only), so that one still needs to be set by hand, once, on the
+  repo's Docker Hub page.
 - `release.yml`: pushing a `v*.*.*` tag now also cross-compiles
   `cmd/smpp-sandbox` for linux/darwin/windows × amd64/arm64 (5
   combinations, all CGO-free, same reasoning as the Dockerfile's

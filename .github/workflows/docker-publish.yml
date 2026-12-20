@@ -52,3 +52,20 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # This is Docker Hub's own repository-level "Description"/"Full
+      # description" (the README rendered on the hub.docker.com page),
+      # not part of the image itself -- docker/metadata-action's OCI
+      # labels above are baked into the image manifest instead, and
+      # Docker Hub's page doesn't read those at all. "Categories" has
+      # no API/Action equivalent as of this writing -- Docker Hub's own
+      # public OpenAPI spec lists it as read-only -- so that still has
+      # to be set once by hand on the repo's Docker Hub page.
+      - name: Sync description to Docker Hub
+        uses: peter-evans/dockerhub-description@v5
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: ${{ secrets.DOCKERHUB_USERNAME }}/smpp-sandbox
+          short-description: "Lightweight SMPP 3.4 SMSC simulator for testing SMPP clients, with a built-in web UI."
+          enable-url-completion: true
