@@ -29,6 +29,8 @@ no Docker or Go toolchain needed.
 Point your SMPP client at `localhost:2775`, then open
 `http://localhost:12775` to watch messages arrive.
 
+![Sent messages view: a live feed of submit_sm/data_sm traffic with per-message delivery status](./docs/screenshot-inbox.png)
+
 ## Table of contents
 
 - [Features](#features)
@@ -84,6 +86,8 @@ POST /api/mo   # {"sender","recipient","message","system_id"} -- send one
 The MO message is delivered to the selected bound SMPP session using a
 `deliver_sm` PDU, and is split into multiple concatenated parts if it's
 too long for a single PDU.
+
+![Send MO message view: a form to simulate a handset SMS delivered to a bound SMPP session](./docs/screenshot-mo.png)
 
 ## Using it in tests
 
