@@ -1,0 +1,148 @@
+:root {
+  --bg: #f0f0f0;
+  --surface: #ffffff;
+  --text: #394045;
+  --muted: #657c89;
+  --border: #e5e5e5;
+  /* Darker than the original #3585f7/#c99400 -- those failed WCAG AA
+     (3.59:1 / 2.72:1) for the white nav text and the warning badge/
+     counter text that sit directly on them in the light theme. These
+     clear 4.5:1 with margin (~5.3:1 / ~5:1); the dark theme's own
+     tokens were already comfortably past AA and are untouched. */
+  --accent: #2969c9;
+  --accent-contrast: #ffffff;
+  --row-hover: #f5f8fc;
+  --new-highlight: #fff6cc;
+  --danger: #d9534f;
+  --success: #2e9e5b;
+  --warning: #8f6900;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #14171a;
+    --surface: #1e2227;
+    --text: #e4e7eb;
+    --muted: #93a1ab;
+    --border: #2c3138;
+    --accent: #5b9dff;
+    --accent-contrast: #0b0f14;
+    --row-hover: #262b31;
+    --new-highlight: #3a3312;
+    --danger: #e0645f;
+    --success: #4cbb7b;
+    --warning: #e0ac3e;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #14171a;
+  --surface: #1e2227;
+  --text: #e4e7eb;
+  --muted: #93a1ab;
+  --border: #2c3138;
+  --accent: #5b9dff;
+  --accent-contrast: #0b0f14;
+  --row-hover: #262b31;
+  --new-highlight: #3a3312;
+  --danger: #e0645f;
+  --success: #4cbb7b;
+  --warning: #e0ac3e;
+}
+* { box-sizing: border-box; }
+[x-cloak] { display: none !important; }
+html, body {
+  padding: 0;
+  margin: 0;
+  font-size: 16px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+/* Icons are inline SVGs (no icon font/CDN) sized via width/height on the
+   element itself; stroke="currentColor" in the markup is what lets each
+   one pick up its context's text color, so theming/state colors (accent,
+   success, danger, muted) apply to icons for free. */
+.icon { flex: none; vertical-align: -0.2em; }
+/* Themed surfaces get a short color transition so toggling light/dark
+   doesn't look like a jump-cut. */
+body, #container, nav, .stat, input, textarea, select, button, .badge {
+  transition: background-color .15s ease, color .15s ease, border-color .15s ease;
+}
+/* Cuts every transition/animation (the above, plus x-transition's row/
+   detail/toast ones in messages.css) down to effectively nothing for
+   anyone who's set the OS-level "reduce motion" preference, instead of
+   just ignoring it. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  background: var(--accent);
+  padding: 10px 20px;
+}
+nav .links { display: flex; align-items: center; flex-wrap: wrap; }
+nav .links a {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--accent-contrast);
+  text-decoration: none;
+  font-weight: bold;
+  text-transform: uppercase;
+  font-size: 14px;
+  margin-right: 24px;
+  opacity: 0.75;
+}
+nav .links a.active, nav .links a:hover {
+  opacity: 1;
+}
+#themeToggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--accent-contrast) 40%, transparent);
+  color: var(--accent-contrast);
+  border-radius: 999px;
+  width: 32px;
+  height: 32px;
+  cursor: pointer;
+}
+#themeToggle:hover { background: color-mix(in srgb, var(--accent-contrast) 12%, transparent); }
+#container {
+  margin: 20px auto;
+  max-width: 920px;
+  padding: 18px 24px 22px;
+  border-radius: 6px;
+  box-shadow: 0 0 7px color-mix(in srgb, var(--text) 10%, transparent);
+  background: var(--surface);
+}
+.page-header { margin: 0 0 14px; }
+.page-header h1 { display: flex; align-items: center; gap: 8px; margin: 0 0 3px; font-size: 18px; letter-spacing: -0.01em; color: var(--text); }
+.page-header h1 .icon { width: 18px; height: 18px; color: var(--accent); }
+.page-header p.subtitle { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.4; }
+.callout { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: 6px; font-size: 13px; margin: 0 0 18px; border: 1px solid transparent; }
+.callout .icon { flex: none; }
+.callout-error {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+}
+code { background: var(--bg); padding: 1px 5px; border-radius: 3px; }
+@media (max-width: 640px) {
+  nav { padding: 10px 14px; }
+  nav .links a { margin-right: 14px; font-size: 12px; }
+  #container { margin: 0 auto; padding: 14px 16px 18px; border-radius: 0; }
+}
+@media (max-width: 420px) {
+  nav .links .nav-text { display: none; }
+  nav .links a { margin-right: 18px; }
+  nav .links .icon { width: 20px; height: 20px; }
+}

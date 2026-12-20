@@ -124,22 +124,157 @@ logs. `Add`/`UpdateDLR`/`List`/`Clear` are the whole API; `List` returns a
 snapshot by value (not pointers) so a concurrent `UpdateDLR` can't race a
 caller JSON-encoding the result.
 
-### `internal/web/web.go` — the web UI and JSON API
+### `internal/web/` — the web UI and JSON API
+
+```
+web.go               routes, handlers, the Server/Start/Serve wiring.
+templates/icons.html a set of {{ define "icon-*" }} partials -- inline
+                     SVGs vendored from Tabler Icons (MIT), no icon
+                     font/CDN, stroke="currentColor" so they inherit the
+                     surrounding element's color and need no extra
+                     theming. Parsed into the same template set as
+                     app.html, so any page can call {{ template "icon-x" }}.
+templates/app.html   the single page shell for the whole UI (see below),
+                     parsed once at package init via template.ParseFS
+                     into pageTemplates and executed by name
+                     (ExecuteTemplate).
+static/*.css, *.js  styles/scripts, plus the vendored alpine.min.js
+                     build -- all embedded via go:embed and served at
+                     /static/ through http.FileServerFS, so nothing is
+                     read from disk at runtime and the UI stays fully
+                     offline/air-gapped (same reasoning as
+                     FAVICON_DATA_URI, which stays an inline Go constant
+                     since it's a one-line attribute value, not a page
+                     asset).
+```
 
 Routes (registered on a local `http.ServeMux`, not `http.DefaultServeMux`):
 
-- `GET /` — the sent-messages inbox (auto-polls `/api/messages` every 2s
-  client-side; click a row for the full detail; dark mode follows
-  `prefers-color-scheme` with a manual toggle persisted in the browser's
-  `localStorage`).
+- `GET /` and `GET /mo` — both serve the exact same page
+  (`appPageHandler`/`app.html`); which half of the UI shows initially is
+  decided client-side from `location.pathname` (see below), not by the
+  server. Keeping both routes (instead of only `/`) means a bookmark or
+  a freshly opened `/mo` link still lands on the MO view.
 - `GET/DELETE /api/messages` — JSON list / clear, for the UI and for
   scripted tests alike.
-- `GET/POST /mo` — the MO-send HTML form (moved here from `/`).
-- `POST /api/mo` — the same MO send as JSON, for scripting.
+- `GET/POST /api/mo` — `GET` returns `{"system_ids": [...]}` (which SMPP
+  sessions are bound right now); `POST` sends an MO message. Both the UI
+  and scripts use this same endpoint now -- there's no more
+  server-rendered `<select>` or form POST+redirect for the MO form (see
+  below).
+- `GET /static/*` — CSS/JS assets, served straight from the embedded FS.
 
-Both HTML templates use `html/template` (not `text/template`) because the
-inbox renders attacker-controlled `submit_sm` text — this matters more
-here than it would for a page with no user-influenced content.
+`app.html` uses `html/template` (not `text/template`) because the inbox
+renders attacker-controlled `submit_sm` text — this matters more here
+than it would for a page with no user-influenced content. Everything
+else is [Alpine.js](https://alpinejs.dev) client-side (the inbox's
+live-updating table/filter/pagination/detail view/toast, the MO form's
+char counter and submission). Because `x-text` auto-escapes, the
+inbox's JS no longer needs its own HTML-escaping helper; `html/template`
+only matters for the page shell itself (the `{{ }}` actions in
+`app.html`), not for data rendered client-side from `/api/messages`.
+
+### One page, not two: why, and how state is split
+
+Messages and MO used to be two server-rendered pages (`/` and `/mo`).
+Switching between them was a real browser navigation, which visibly
+showed: a flash, the `<nav>` briefly resizing, and the favicon (a
+canvas-drawn badge that only ever existed in that page's memory)
+reverting to its default. `app.html` now renders both views into one
+document; `static/app.js` registers `Alpine.data('appShell', ...)` on
+`<body>`, holding just a `view` ('messages' | 'mo') flag. Nav links keep
+real `href`s (so a new-tab/ctrl-click/no-JS fallback still works) but a
+plain click calls `go()`, which does `preventDefault()` + flips `view` +
+`history.pushState()` -- so the URL and back/forward button still work
+as if these were separate pages, without an actual reload ever
+happening.
+
+Because the inbox's `<nav>` search box and pager need to read/write the
+same `query`/`page` state as the message list below it, and both now
+live as siblings under `appShell` rather than one shared component, that
+state was promoted from an `Alpine.data()` component to
+`Alpine.store('inbox', ...)` (`static/messages.js`) -- stores are
+reachable via `$store.inbox.*` from anywhere, regardless of which
+`x-data` scope an element happens to sit in. This also means the
+store's `refresh()` polling loop, unread count and favicon badge keep
+running continuously no matter which view is showing, instead of being
+torn down on "navigation" away from the inbox -- the second half of
+what fixed the favicon-reverting problem (the first half being that
+there's no navigation to tear anything down on at all anymore).
+`moApp` (`static/mo.js`) stays an ordinary `Alpine.data()` component on
+the MO view's own `<div>`, since nothing outside that view needs its
+state. It fetches `GET /api/mo` on an interval to keep its system-ID
+`<select>` fresh and `POST`s there directly on submit instead of a form
+submission, so sending an MO message no longer reloads anything either.
+
+Read/unread is tracked per browser, not server-side -- `Outbox`/
+`SentMessage` have no concept of "seen", and a second viewer's read
+state shouldn't affect what a first viewer saw. The `inbox` store keeps
+a `readIds` set in `localStorage` (`smpp-sandbox-read-ids`), drives the
+Unread stat and the bold-unread-row styling, and feeds `updateFavicon()`,
+which writes `(N) ` into `document.title` (base title is just "SMPP
+Sandbox") and draws a red badge over the speech-bubble favicon on a
+`<canvas>` (`toDataURL` into the `<link id="favicon">`'s `href`) -- both
+recomputed on every `refresh()` and every `markRead()`, regardless of
+which view is active (see above).
+
+Dark/light theming is an `Alpine.store('theme', ...)` registered in
+`static/theme.js` on the `alpine:init` event. The theme toggle button
+reads/writes `$store.theme` declaratively instead of an imperative
+`onclick` handler. The *first* thing in `theme.js` is still a small
+synchronous IIFE (loaded without `defer`) that applies a saved
+`data-theme` attribute before first paint -- that part has to stay
+imperative and run before Alpine even loads, or switching themes would
+flash the wrong one on page load.
+
+Two load-order rules that look like style choices but are load-bearing
+(both were real bugs once, caught only by driving a real headless
+Chrome over CDP -- static markup/curl inspection looked fine either
+way):
+
+- Every page needs at least one element with `x-data` somewhere at or
+  above any other Alpine directive (`@click`, `x-show`, `x-if`, ...).
+  The vendored Alpine build only initializes subtrees rooted at
+  elements matching its internal "root" selectors (`[x-data]` chief
+  among them) -- a bare `@click`/`x-if` with no `x-data` ancestor
+  anywhere is never walked, with no console error either. `<body
+  x-data="appShell()">` is what covers `<nav>` now.
+- `theme.js`/`app.js`/`messages.js`/`mo.js` are loaded *without*
+  `defer`, and must stay that way. `alpine.min.js` calls
+  `Alpine.start()` (which fires `alpine:init`, then walks the DOM)
+  essentially as soon as it finishes loading; a deferred copy of one of
+  these four files would still be queued behind it in the browser's
+  defer list and would miss that event, so the `Alpine.data()`/
+  `Alpine.store()` calls registered inside it would never run before
+  Alpine needs them.
+
+Below 640px, the messages table reflows into a stack of cards (each
+`<tr>` becomes a bordered block, each `<td>` a label/value row) via CSS
+alone, driven by a static `data-label` attribute set per `<td>` in
+`app.html` -- a plain `<table>` doesn't work at phone width. The
+`.stats` row uses CSS Grid (`repeat(auto-fit, minmax(...))`) rather than
+flex-wrap so the cards stay evenly sized at any width.
+
+`--accent`/`--warning` in the light theme (`style.css`) are deliberately
+darker than the obvious/saturated choice -- the obvious ones measured
+3.59:1 and 2.72:1 against WCAG AA's 4.5:1 for the white nav text and the
+warning badge/counter text that sit directly on them. If you touch
+either token, re-check contrast rather than eyeballing it; the dark
+theme's tokens were already comfortably past AA.
+
+Keyboard: `/` focuses the search box (`appShell.onKeydown` in
+`app.js`), `Escape` closes the message detail (same handler, delegates
+to `Alpine.store('inbox').closeDetail()`). Both view switches (Messages
+<-> MO) and the detail open/close move focus to the destination's
+heading (`focusView`/`focusHeading`), the same courtesy an SPA router
+gives a route change. `focusHeading` in particular has to chain
+`Alpine.nextTick(() => requestAnimationFrame(...))`, not just
+`nextTick` alone -- the detail `<h2>` lives inside an `x-if`, and
+`nextTick`'s callback can still run *before* Alpine has actually
+inserted that element, so `querySelector` would find nothing and the
+focus call would silently no-op. A target that's always in the DOM
+(just `x-show`n, like the view headings) doesn't need the extra
+`requestAnimationFrame` hop.
 
 ### `cmd/smpp-sandbox/logging.go` — colored structured logging
 

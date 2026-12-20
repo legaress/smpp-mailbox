@@ -1,0 +1,192 @@
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="{{ .Favicon }}" id="favicon">
+  <title>SMPP Sandbox</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/messages.css">
+  <link rel="stylesheet" href="/static/mo.css">
+  <script src="/static/theme.js"></script>
+  <script src="/static/app.js"></script>
+  <script src="/static/messages.js"></script>
+  <script src="/static/mo.js"></script>
+  <script defer src="/static/alpine.min.js"></script>
+</head>
+<body x-data="appShell()" @keydown.window="onKeydown($event)">
+<nav>
+  <div class="links">
+    <a href="/" :class="{ active: view === 'messages' }" @click="go($event, 'messages', '/')">{{ template "icon-message-square" }}<span class="nav-text">Messages</span></a>
+    <a href="/mo" :class="{ active: view === 'mo' }" @click="go($event, 'mo', '/mo')">{{ template "icon-smartphone" }}<span class="nav-text">Send MO</span></a>
+  </div>
+  <div class="nav-center nav-center-hidden" :class="{ 'nav-center-hidden': !(view === 'messages' && !$store.inbox.detailMsg) }" :aria-hidden="!(view === 'messages' && !$store.inbox.detailMsg)">
+    <div class="search-field">
+      {{ template "icon-search" }}
+      <input type="search" x-model="$store.inbox.query" @input="$store.inbox.page = 1" placeholder="Search…">
+    </div>
+    <div class="pager" x-show="$store.inbox.totalPages > 1">
+      <button type="button" class="pager-btn" @click="$store.inbox.prevPage()" :disabled="$store.inbox.page <= 1" aria-label="Previous page">{{ template "icon-chevron-left" }}</button>
+      <span class="pager-label" x-text="$store.inbox.page + ' / ' + $store.inbox.totalPages"></span>
+      <button type="button" class="pager-btn" @click="$store.inbox.nextPage()" :disabled="$store.inbox.page >= $store.inbox.totalPages" aria-label="Next page">{{ template "icon-chevron-right" }}</button>
+    </div>
+  </div>
+  <button id="themeToggle" type="button" @click="$store.theme.toggle()"
+          :title="$store.theme.value === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'"
+          :aria-label="$store.theme.value === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'">
+    <template x-if="$store.theme.value === 'dark'">{{ template "icon-sun" }}</template>
+    <template x-if="$store.theme.value !== 'dark'">{{ template "icon-moon" }}</template>
+  </button>
+</nav>
+<div id="container">
+
+  <!-- Messages view -->
+  <div x-show="view === 'messages'" data-view="messages">
+
+    <!-- List -->
+    <div x-show="!$store.inbox.detailMsg">
+      <div class="page-header">
+        <h1>{{ template "icon-message-square" }} Sent messages</h1>
+        <p class="subtitle">Live submit_sm feed, newest first.</p>
+      </div>
+
+      <div class="stats" x-show="$store.inbox.messages.length" x-cloak>
+        <div class="stat stat-unread">
+          <div class="stat-top">{{ template "icon-mail" }}<span class="stat-value" x-text="$store.inbox.counts.unread"></span></div>
+          <div class="stat-label">Unread</div>
+        </div>
+        <div class="stat">
+          <div class="stat-top"><span class="stat-value" x-text="$store.inbox.counts.total"></span></div>
+          <div class="stat-label">Total</div>
+        </div>
+        <div class="stat stat-delivered">
+          <div class="stat-top">{{ template "icon-check-circle" }}<span class="stat-value" x-text="$store.inbox.counts.delivered"></span></div>
+          <div class="stat-label">Delivered</div>
+        </div>
+        <div class="stat stat-pending">
+          <div class="stat-top">{{ template "icon-clock" }}<span class="stat-value" x-text="$store.inbox.counts.pending"></span></div>
+          <div class="stat-label">DLR pending</div>
+        </div>
+        <div class="stat stat-issue">
+          <div class="stat-top">{{ template "icon-alert-triangle" }}<span class="stat-value" x-text="$store.inbox.counts.issue"></span></div>
+          <div class="stat-label">Issues</div>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <p class="count" x-text="$store.inbox.countLabel"></p>
+        <button type="button" @click="$store.inbox.clear()">{{ template "icon-trash" }} Clear</button>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Time</th><th>System ID</th><th>From</th><th>To</th><th>Message</th><th>Status</th></tr>
+          </thead>
+          <tbody>
+            <template x-if="!$store.inbox.loaded">
+              <tr><td colspan="6" class="empty">Loading…</td></tr>
+            </template>
+            <template x-if="$store.inbox.loaded && $store.inbox.filtered.length === 0">
+              <tr>
+                <td colspan="6" class="empty">
+                  <div class="empty-state">
+                    {{ template "icon-inbox" }}
+                    <span x-text="$store.inbox.messages.length === 0 ? 'No messages yet — send a submit_sm to see it here.' : 'No matches.'"></span>
+                  </div>
+                </td>
+              </tr>
+            </template>
+            <template x-for="m in $store.inbox.paginated" :key="m.id">
+              <tr x-transition.duration.300ms @click="$store.inbox.showDetail(m)" :class="{ 'new-row': m._isNew, 'unread': $store.inbox.isUnread(m) }">
+                <td data-label="Time" :title="$store.inbox.fullTime(m.time)" x-text="$store.inbox.timeAgo(m.time)"></td>
+                <td data-label="System ID" x-text="m.system_id"></td>
+                <td data-label="From" x-text="m.source"></td>
+                <td data-label="To" x-text="m.dest"></td>
+                <td data-label="Message" class="msg-text" x-text="m.text"></td>
+                <td data-label="Status"><span class="badge" :class="'badge-' + $store.inbox.statusInfo(m).cls" x-text="$store.inbox.statusInfo(m).label"></span></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Detail -->
+    <div x-show="$store.inbox.detailMsg" x-cloak>
+      <template x-if="$store.inbox.detailMsg">
+        <div class="detail">
+          <button type="button" class="back-link" @click="$store.inbox.closeDetail()">{{ template "icon-arrow-left" }} Inbox</button>
+          <h2>Message detail</h2>
+          <dl>
+            <dt>Status</dt><dd><span class="badge" :class="'badge-' + $store.inbox.statusInfo($store.inbox.detailMsg).cls" x-text="$store.inbox.statusInfo($store.inbox.detailMsg).label"></span></dd>
+            <dt>Time</dt><dd x-text="$store.inbox.fullTime($store.inbox.detailMsg.time)"></dd>
+            <dt>System ID</dt><dd x-text="$store.inbox.detailMsg.system_id"></dd>
+            <dt>From</dt><dd x-text="$store.inbox.detailMsg.source"></dd>
+            <dt>To</dt><dd x-text="$store.inbox.detailMsg.dest"></dd>
+            <dt>Coding</dt><dd x-text="$store.inbox.detailMsg.coding"></dd>
+            <dt>DLR requested</dt><dd x-text="$store.inbox.detailMsg.dlr_requested ? 'yes' : 'no'"></dd>
+            <dt>DLR time</dt><dd x-text="$store.inbox.detailMsg.dlr_time ? $store.inbox.fullTime($store.inbox.detailMsg.dlr_time) : '—'"></dd>
+            <dt>Message ID</dt><dd x-text="$store.inbox.detailMsg.id"></dd>
+            <dt>Text</dt><dd class="msg-text" x-text="$store.inbox.detailMsg.text"></dd>
+          </dl>
+        </div>
+      </template>
+    </div>
+
+    <div class="toast" role="status" aria-live="polite" x-show="$store.inbox.toast" x-transition x-cloak>{{ template "icon-check-circle" }}<span x-text="$store.inbox.toast"></span></div>
+  </div>
+
+  <!-- MO view -->
+  <div x-show="view === 'mo'" x-data="moApp()" x-cloak data-view="mo">
+    <div class="page-header">
+      <h1>{{ template "icon-smartphone" }} Send MO message</h1>
+      <p class="subtitle">Simulates a handset SMS delivered to a bound session (deliver_sm).</p>
+    </div>
+
+    <div class="callout callout-error" x-show="!systemIds.length" x-cloak>{{ template "icon-alert-triangle" }} No SMPP session bound yet — connect a client first.</div>
+
+    <form @submit.prevent="send()">
+      <div class="field-row field-row-3">
+        <div>
+          <label for="system_id">System ID</label>
+          <select id="system_id" x-model="systemId" :disabled="!systemIds.length">
+            <template x-for="id in systemIds" :key="id"><option :value="id" x-text="id"></option></template>
+          </select>
+        </div>
+        <div>
+          <label for="sender">Sender (MSISDN)</label>
+          <input id="sender" type="text" x-model="sender" placeholder="e.g. 15551234567">
+        </div>
+        <div>
+          <label for="recipient">Recipient</label>
+          <input id="recipient" type="text" x-model="recipient" placeholder="e.g. 2000">
+        </div>
+      </div>
+
+      <label for="short_message">Short message</label>
+      <textarea id="short_message" rows="3" placeholder="Short message..." x-model="text"></textarea>
+      <p class="hint counter" :class="{ warn: text.length > 140 }">
+        <span x-text="text.length"></span> chars<span x-show="text.length > 140"> — sent as multipart UCS2 above 140 bytes</span>
+      </p>
+
+      <div class="submit-row">
+        <button type="submit" class="submit-btn" :disabled="sending || !systemId">
+          {{ template "icon-send" }}
+          <span x-text="sending ? 'Sending…' : 'Submit'"></span>
+        </button>
+        <template x-if="result">
+          <span class="result-msg" :class="result.ok ? 'ok' : 'error'">
+            <template x-if="result.ok">{{ template "icon-check-circle" }}</template>
+            <template x-if="!result.ok">{{ template "icon-alert-triangle" }}</template>
+            <span x-text="result.msg"></span>
+          </span>
+        </template>
+      </div>
+    </form>
+
+    <p class="hint api-hint">Scriptable via <code>POST /api/mo</code> with JSON
+      <code>{"sender","recipient","message","system_id"}</code>.</p>
+  </div>
+</div>
+</body>
+</html>

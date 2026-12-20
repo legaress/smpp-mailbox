@@ -1,0 +1,15 @@
+run:
+  timeout: 5m
+
+# Kept to a short, uncontroversial list on top of golangci-lint's own
+# defaults (errcheck, gosimple, govet, ineffassign, staticcheck, unused)
+# rather than opting into a large curated set -- this is a small,
+# zero-Go-dependency project, and a lint config that fights the house
+# style (CLAUDE.md's conventions, the project's own tolerance for
+# unchecked errors on e.g. best-effort JSON encodes) would cost more to
+# maintain than it catches.
+linters:
+  enable:
+    - gofmt
+    - goimports
+    - unconvert
