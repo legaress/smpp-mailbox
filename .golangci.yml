@@ -1,15 +1,45 @@
+version: "2"
+
 run:
   timeout: 5m
 
 # Kept to a short, uncontroversial list on top of golangci-lint's own
-# defaults (errcheck, gosimple, govet, ineffassign, staticcheck, unused)
-# rather than opting into a large curated set -- this is a small,
+# defaults (errcheck, govet, ineffassign, staticcheck, unused) rather
+# than opting into a large curated set -- this is a small,
 # zero-Go-dependency project, and a lint config that fights the house
 # style (CLAUDE.md's conventions, the project's own tolerance for
 # unchecked errors on e.g. best-effort JSON encodes) would cost more to
 # maintain than it catches.
 linters:
   enable:
+    - unconvert
+  settings:
+    errcheck:
+      # Both calls are a deferred cleanup at the end of a function
+      # that's already exiting (Smsc.Start's listener, a connection's
+      # read loop) -- there's nothing meaningful left to do with a
+      # failed Close at that point, so checking it would just be a
+      # log line nobody acts on.
+      exclude-functions:
+        - (net.Listener).Close
+        - (net.Conn).Close
+  exclusions:
+    rules:
+      # Test helpers routinely ignore the return value of a throwaway
+      # socket's Write/Close/SetReadDeadline/io.Copy -- the test either
+      # doesn't care (closing a connection it's about to discard) or
+      # would just fail its own assertion a line later if the call
+      # failed for a reason that mattered. Forcing `_ = conn.Close()`
+      # everywhere would be noise, not a real check. Production code
+      # still gets errcheck's full scrutiny.
+      - path: _test\.go
+        linters:
+          - errcheck
+
+# gofmt/goimports moved out of linters.enable into their own section in
+# golangci-lint v2 (this config's version above) -- see the v1->v2
+# migration guide.
+formatters:
+  enable:
     - gofmt
     - goimports
-    - unconvert

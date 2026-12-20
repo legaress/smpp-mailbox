@@ -22,6 +22,10 @@ or from source (Go 1.27+):
 go build -o smpp-sandbox ./cmd/smpp-sandbox && ./smpp-sandbox
 ```
 
+or grab a prebuilt binary (Linux/macOS/Windows, amd64/arm64) from the
+[Releases page](https://github.com/legaress/smpp-sandbox/releases) --
+no Docker or Go toolchain needed.
+
 Point your SMPP client at `localhost:2775`, then open
 `http://localhost:12775` to watch messages arrive.
 
@@ -40,8 +44,8 @@ Point your SMPP client at `localhost:2775`, then open
 
 ### Sent messages ("Mailpit for SMS")
 
-Open `http://localhost:12775` to see every `submit_sm` an SMPP client has
-sent to this simulator -- sender, recipient, decoded text, and delivery
+Open `http://localhost:12775` to see every `submit_sm`/`data_sm` an
+SMPP client has sent to this simulator -- sender, recipient, decoded text, and delivery
 status (`SENT` / `DLR PENDING` / `DELIVERED` / `UNDELIVERABLE` / `REJECTED`).
 The page polls and updates itself every 2 seconds, new rows are
 highlighted briefly as they arrive, and a "Clear" button resets the list.
@@ -155,19 +159,50 @@ func TestAgainstSmppSandbox(t *testing.T) {
 }
 ```
 
+### Reusing one instance across test cases
+
+Starting a container (or an `Smsc`) per test case is simple but slow at
+scale. `POST /api/reset` clears everything that accumulates over time --
+the sent-messages outbox, the `FAILED_SUBMITS`/`FAILED_BINDS` parity
+counters, and every currently bound SMPP session (each one gets
+disconnected) -- so one long-lived instance can serve many independent
+test cases cleanly. An optional JSON body also changes behavior before
+resetting, without restarting the process:
+
+```http
+POST /api/reset
+{"failed_submits": true, "failed_binds": false, "dlr_delay_ms": 10, "enquire_link_interval_ms": 0}
+```
+
+Every field is optional; an absent field leaves that setting as it was,
+and an empty (or absent) body just resets state. The response echoes
+the resulting config:
+
+```json
+{"ok": true, "failed_submits": true, "failed_binds": false, "dlr_delay_ms": 10, "enquire_link_interval_ms": 0}
+```
+
+A Go caller embedding `Smsc` directly can call `smsc.Reset()` the same
+way, or just set the exported `FailedSubmits`/`FailedBinds`/`DLRDelay`/
+`EnquireLinkInterval` fields itself -- `/api/reset` exists for everyone
+else, who can't do that from outside the process.
+
 ## Limitations
 
 - Implements only a small subset of the SMPP 3.4 specification, and
   supports only the following PDUs:
   - `bind_transmitter`, `bind_receiver`, `bind_transceiver`
   - `unbind`
-  - `submit_sm`
-  - `enquire_link`
+  - `submit_sm` and `data_sm` (both accept a `message_payload` optional
+    parameter -- `data_sm`'s content always arrives that way, since it
+    has no `short_message` field at all)
+  - `enquire_link` (bidirectional -- see [`ENQUIRE_LINK_INTERVAL_MS`](#configuration))
   - `deliver_sm_resp`
-- Does not perform PDU validation.
-- The sent-messages text decoding handles GSM-default and UCS2 coding,
-  but doesn't strip a UDH (used for concatenated parts), so a long
-  message's parts show a few garbled leading characters each.
+  - `submit_multi`, `query_sm`, `cancel_sm`, and `replace_sm` are not
+    implemented and get a `generic_nack`.
+- Does not perform PDU validation (field lengths, encodings, etc. --
+  the mandatory fields it doesn't otherwise need are mostly ignored
+  rather than checked).
 
 > [!WARNING]
 > This is a local development and testing tool, not a hardened SMPP
@@ -183,7 +218,9 @@ Environment variables:
 | `SMSC_PORT`      | `2775`  | SMPP server port. |
 | `WEB_PORT`       | `12775` | Web UI port. |
 | `FAILED_SUBMITS` | unset   | If `true`, every other `submit_sm` (counted internally -- see [About this fork](#about-this-fork)) gets a `submit_sm_resp` with `command_status` set to `0x00000008` (System Error). The other half, if they requested a delivery receipt, gets a DLR with `UNDELIVERABLE` message state instead of `DELIVERED`. |
+| `FAILED_BINDS`   | unset   | If `true`, every other bind request (counted internally, same reasoning as `FAILED_SUBMITS`) gets a bind response with `command_status` set to `0x0000000D` (`ESME_RBINDFAIL`) instead of succeeding -- for testing a client's own bind-failure/retry handling. |
 | `DLR_DELAY_MS`   | `2000`  | Delay, in milliseconds, before a requested delivery receipt is sent. |
+| `ENQUIRE_LINK_INTERVAL_MS` | `30000` | How often a bound session gets an SMSC-initiated `enquire_link`, simulating a real SMSC's keepalive. `0` or negative disables it. |
 | `NO_COLOR`       | unset   | If set (to anything), disables ANSI colors in console log output. See [no-color.org](https://no-color.org). |
 
 ## Development
@@ -197,6 +234,9 @@ go test -race ./...         # with the race detector
 ```
 
 CI runs build, vet, and test on every pull request against `main`.
+Pushing a `v*.*.*` tag publishes a multi-arch Docker image and, in a
+separate workflow, cross-compiled binaries for Linux/macOS/Windows
+(amd64/arm64) attached to a GitHub Release with `sha256sum` checksums.
 
 ## Contributing
 
@@ -229,6 +269,12 @@ What's changed since the fork point (full detail in
   [distroless](https://github.com/GoogleContainerTools/distroless) base,
   published via GitHub Actions on every tag.
 - The sent-messages web UI and its JSON API (see [Features](#features)).
+- Protocol fidelity: `data_sm` support, `message_payload` on both
+  `submit_sm` and `data_sm`, UDH stripped before decoding a
+  concatenated submission's text, `FAILED_BINDS` (the `FAILED_SUBMITS`
+  idea applied to binds), and a bidirectional `enquire_link` keepalive
+  (`ENQUIRE_LINK_INTERVAL_MS`) -- see [Limitations](#limitations) and
+  [Configuration](#configuration).
 
 Some of these may get proposed back upstream as PRs over time.
 

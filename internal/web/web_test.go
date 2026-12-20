@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/legaress/smpp-sandbox"
+	smppsandbox "github.com/legaress/smpp-sandbox"
 )
 
 func TestApiMessagesGetAndDelete(t *testing.T) {
@@ -121,6 +121,73 @@ func TestApiMoHandlerGetSystemIds(t *testing.T) {
 	}
 	if len(resp.SystemIds) != 1 || resp.SystemIds[0] != "s1" {
 		t.Fatalf("unexpected system_ids: %+v", resp.SystemIds)
+	}
+}
+
+func TestApiResetHandler(t *testing.T) {
+	smsc := smppsandbox.NewSmsc(false)
+	smsc.Outbox.Add(&smppsandbox.SentMessage{ID: "1", Text: "hi"})
+	server, client := net.Pipe()
+	defer client.Close()
+	go io.Copy(io.Discard, client)
+	smsc.Sessions.Store(1, smppsandbox.Session{SystemID: "s1", Conn: server, ReceiveMo: true})
+
+	handler := apiResetHandler(smsc)
+
+	// An empty body still resets state, leaving config untouched.
+	req := httptest.NewRequest(http.MethodPost, "/api/reset", nil)
+	rec := httptest.NewRecorder()
+	handler(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("empty body: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp apiResetResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("empty body: invalid JSON %q: %v", rec.Body.String(), err)
+	}
+	if !resp.Ok || resp.FailedSubmits || resp.FailedBinds {
+		t.Fatalf("empty body: unexpected response: %+v", resp)
+	}
+	if len(smsc.Outbox.List()) != 0 {
+		t.Fatalf("empty body: outbox not cleared")
+	}
+	if len(smsc.BoundSystemIds()) != 0 {
+		t.Fatalf("empty body: session not disconnected")
+	}
+
+	// A body setting fields should apply them before resetting, and
+	// echo the resulting config back.
+	failedSubmits := true
+	dlrDelayMs := 5
+	body, _ := json.Marshal(apiResetRequest{FailedSubmits: &failedSubmits, DLRDelayMs: &dlrDelayMs})
+	req = httptest.NewRequest(http.MethodPost, "/api/reset", bytes.NewReader(body))
+	rec = httptest.NewRecorder()
+	handler(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("config body: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("config body: invalid JSON %q: %v", rec.Body.String(), err)
+	}
+	if !resp.FailedSubmits || resp.DLRDelayMs != 5 {
+		t.Fatalf("config body: unexpected response: %+v", resp)
+	}
+	if !smsc.FailedSubmits {
+		t.Fatalf("config body: Smsc.FailedSubmits not updated")
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/reset", bytes.NewReader([]byte("{not json")))
+	rec = httptest.NewRecorder()
+	handler(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid JSON: expected 400, got %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/reset", nil)
+	rec = httptest.NewRecorder()
+	handler(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET: expected 405, got %d", rec.Code)
 	}
 }
 

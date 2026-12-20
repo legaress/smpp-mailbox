@@ -5,6 +5,105 @@ All notable changes to this fork are documented here. Format follows
 
 ## [Unreleased]
 
+### Added
+
+- `release.yml`: pushing a `v*.*.*` tag now also cross-compiles
+  `cmd/smpp-sandbox` for linux/darwin/windows × amd64/arm64 (5
+  combinations, all CGO-free, same reasoning as the Dockerfile's
+  native cross-compilation) and attaches the binaries plus a
+  `checksums.txt` to a GitHub Release via `gh release create`, for
+  anyone who wants a binary without Docker or a Go toolchain. Kept as
+  its own workflow file rather than a job in `docker-publish.yml` so
+  either one can fail/be re-run independently.
+- `Smsc.Reset()` and `POST /api/reset`: clears the outbox, the
+  `FailedSubmits`/`FailedBinds` parity counters, and disconnects every
+  bound SMPP session. The HTTP endpoint also accepts an optional JSON
+  body to update `FailedSubmits`/`FailedBinds`/`DLRDelay`/
+  `EnquireLinkInterval` before resetting (and echoes the resulting
+  config back) -- the point is letting one long-lived instance (e.g. a
+  single Testcontainers container reused across a whole CI run) serve
+  many independent test cases cleanly, instead of needing a fresh
+  process/container per test case just to get a clean slate.
+- `message_payload` optional parameter support on `submit_sm`: when
+  present, its content lands in `Outbox`/the UI instead of an empty
+  `Text` (previously only `short_message` was read; some SMPP client
+  libraries send a long message via `message_payload` instead of
+  UDH-concatenated parts).
+- `FAILED_BINDS` env var / `Smsc.FailedBinds` field: the `FAILED_SUBMITS`
+  idea applied to bind requests -- every other one (counted internally,
+  same reasoning as `FAILED_SUBMITS`/`Smsc.submitCount`) gets rejected
+  with `ESME_RBINDFAIL`, for testing a client's own bind-failure/retry
+  handling, which nothing previously exercised.
+- `ENQUIRE_LINK_INTERVAL_MS` env var / `Smsc.EnquireLinkInterval` field
+  (default 30s): a bound session now gets a periodic SMSC-initiated
+  `enquire_link`, the same way a real SMSC keeps idle sessions alive --
+  previously this `Smsc` only ever responded to a client's own
+  `enquire_link`, never originated one, so nothing could exercise a
+  client's keepalive/reconnect handling against it either.
+- `data_sm`/`data_sm_resp` support: `submit_sm`'s leaner sibling that
+  some client libraries use instead (its content always arrives via the
+  `message_payload` optional parameter, since it has no
+  `short_message` field at all). Shares `submit_sm`'s
+  `FailedSubmits`/`Outbox`/DLR handling via a new `acceptOrRejectSubmission`
+  helper rather than duplicating it.
+
+### Fixed
+
+- A `submit_sm` with its UDHI `esm_class` bit set (a concatenated-part
+  indicator) now has its leading User Data Header stripped before the
+  outbox text is decoded, instead of showing a few garbled header bytes
+  in front of the actual message -- a limitation the README had called
+  out but never fixed.
+- The response write at the bottom of the connection's read loop is now
+  skipped when nothing set a response (`deliver_sm_resp`, and the new
+  `enquire_link_resp` case): it was unconditionally writing a nil/empty
+  byte slice, a harmless no-op over real TCP but one that surfaced as an
+  actual deadlock once a test (`TestKeepaliveSendsEnquireLink`) finally
+  sent an `enquire_link_resp` through a `net.Pipe()`-backed connection,
+  which blocks a zero-length `Write` waiting for a reader that was never
+  coming.
+- `Session.Conn` is now wrapped in a mutex-guarded `safeConn` before
+  being stored or used anywhere: a session's connection can get written
+  to concurrently from several goroutines (the read loop's own
+  responses, a DLR goroutine, the new keepalive goroutine, and
+  `SendMoMessage` from a caller's own goroutine), and `net.Conn` doesn't
+  guarantee concurrent `Write`s won't interleave mid-PDU. Verified with
+  `go test -race -count=10`.
+- `docker-publish.yml` watched `push: branches: [master]`, but this
+  repo's default branch is `main` (renamed a while back) -- the
+  workflow never actually ran on a push to `main`, only on a `v*.*.*`
+  tag push, so the `latest` Docker tag could have been sitting on
+  whatever it last built from `master`, long before this fork's current
+  history. Now watches `main`.
+
+### Changed
+
+- All GitHub Actions bumped to their latest major version
+  (`actions/checkout` v5→v7, `actions/setup-go` v5→v7,
+  `golangci-lint-action` v6→v10, `docker/setup-qemu-action`/
+  `setup-buildx-action`/`login-action` v3→v4,
+  `docker/metadata-action` v5→v6, `docker/build-push-action` v6→v7).
+  `golangci-lint-action` v7 dropped golangci-lint v1 support, so
+  `.golangci.yml` was migrated to the v2 config format in the same
+  change: added `version: "2"`, and moved `gofmt`/`goimports` from
+  `linters.enable` to a new `formatters.enable` section (both required
+  by the v2 schema -- the rest of the file's defaults are unaffected,
+  `gosimple` just merged into `staticcheck` upstream).
+- Ran `golangci-lint run` for real (v2.16.0) once it was actually
+  installed, instead of only checking the config schema against docs,
+  and fixed everything it found: `apiMoHandler`'s three unchecked
+  `json.Encode` calls and `appPageHandler`'s unchecked
+  `ExecuteTemplate` now log on error, same as `apiMessagesHandler`
+  already did (factored into a shared `writeJSON` helper); two Yoda
+  conditions (`"true" == os.Getenv(...)`) in `main.go`; three
+  capitalized `SendMoMessage` error strings (Go convention: lowercase
+  unless starting with an exported name/acronym); import grouping in
+  three files (`goimports`). `.golangci.yml` also gained two narrow,
+  commented `exclude-functions`/path exclusions (`(net.Conn).Close`/
+  `(net.Listener).Close`, and `errcheck` on `_test.go` files) for
+  deferred-cleanup and throwaway-test-socket patterns that aren't
+  worth forcing a `_ = …` just to silence.
+
 ## [0.1.0] - 2026-12-20
 
 > [!NOTE]
