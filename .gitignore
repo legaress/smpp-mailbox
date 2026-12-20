@@ -1,4 +1,4 @@
-smpp-sandbox
+/smpp-sandbox
 *.swp
 .idea/
 TODO.md
