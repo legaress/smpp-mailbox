@@ -32,6 +32,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          # Without full history+tags, go build's VCS stamping (read by
+          # GET /api/status) can't find the v*.*.* tag that triggered
+          # this very run as an ancestor, so these release binaries would
+          # report a "v0.0.0-..." pseudo-version instead of the real tag
+          # -- see the same fix/reasoning in docker-publish.yml.
+          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@v7

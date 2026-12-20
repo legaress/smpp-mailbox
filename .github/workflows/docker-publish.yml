@@ -19,6 +19,14 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          # Default fetch-depth (1) gets a single commit with no tags at
+          # all, which go build's VCS stamping (read by GET /api/status)
+          # can't find an ancestor version tag in -- it still has the
+          # commit hash/time, so it falls back to a "v0.0.0-..." pseudo-
+          # version instead of "(devel)", a more confusing half-failure
+          # than either working right or failing obviously.
+          fetch-depth: 0
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
