@@ -1,4 +1,4 @@
-package smppmailbox
+package smppsandbox
 
 import (
 	"bytes"
@@ -253,7 +253,7 @@ func handleSmppConnection(smsc *Smsc, conn net.Conn) {
 				} else {
 					receiveMo := cmdId == BIND_RECEIVER || cmdId == BIND_TRANSCEIVER
 					smsc.Sessions.Store(sessionId, Session{systemId, conn, receiveMo})
-					respBytes = stringBodyPDU(respCmdId, STS_OK, seqNum, "smpp-mailbox")
+					respBytes = stringBodyPDU(respCmdId, STS_OK, seqNum, "smpp-sandbox")
 					bound = true
 					receiver = cmdId == BIND_RECEIVER
 				}

@@ -9,12 +9,12 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/legaress/smpp-mailbox"
+	"github.com/legaress/smpp-sandbox"
 )
 
 func TestApiMessagesGetAndDelete(t *testing.T) {
-	smsc := smppmailbox.NewSmsc(false)
-	smsc.Outbox.Add(&smppmailbox.SentMessage{ID: "1", Text: "hi"})
+	smsc := smppsandbox.NewSmsc(false)
+	smsc.Outbox.Add(&smppsandbox.SentMessage{ID: "1", Text: "hi"})
 	handler := apiMessagesHandler(smsc)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/messages", nil)
@@ -23,7 +23,7 @@ func TestApiMessagesGetAndDelete(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET: expected 200, got %d", rec.Code)
 	}
-	var msgs []smppmailbox.SentMessage
+	var msgs []smppsandbox.SentMessage
 	if err := json.Unmarshal(rec.Body.Bytes(), &msgs); err != nil {
 		t.Fatalf("GET: invalid JSON body %q: %v", rec.Body.String(), err)
 	}
@@ -50,7 +50,7 @@ func TestApiMessagesGetAndDelete(t *testing.T) {
 }
 
 func TestApiMoHandlerErrors(t *testing.T) {
-	smsc := smppmailbox.NewSmsc(false)
+	smsc := smppsandbox.NewSmsc(false)
 	handler := apiMoHandler(smsc)
 
 	body, _ := json.Marshal(apiMoRequest{Sender: "1", Recipient: "2", Message: "hi", SystemID: "nope"})
@@ -77,11 +77,11 @@ func TestApiMoHandlerErrors(t *testing.T) {
 }
 
 func TestApiMoHandlerSuccess(t *testing.T) {
-	smsc := smppmailbox.NewSmsc(false)
+	smsc := smppsandbox.NewSmsc(false)
 	server, client := net.Pipe()
 	defer client.Close()
 	go io.Copy(io.Discard, client)
-	smsc.Sessions.Store(1, smppmailbox.Session{SystemID: "s1", Conn: server, ReceiveMo: true})
+	smsc.Sessions.Store(1, smppsandbox.Session{SystemID: "s1", Conn: server, ReceiveMo: true})
 
 	handler := apiMoHandler(smsc)
 	body, _ := json.Marshal(apiMoRequest{Sender: "1", Recipient: "2", Message: "hi", SystemID: "s1"})
