@@ -14,6 +14,14 @@ WORKDIR /app
 
 COPY . /app
 
+# git: golang:*-alpine has no git CLI by default, and go build's
+# automatic VCS stamping (the vcs.revision/vcs.time/vcs.modified Settings
+# that internal/web/web.go's readBuildInfo reads for GET /api/status)
+# silently no-ops without it -- there's no error, the binary just comes
+# out with an empty/"(devel)" version. Build-stage only; the final
+# distroless stage never gets apk or git, just the compiled binary.
+RUN apk add --no-cache git
+
 # CGO_ENABLED=0: this project has no cgo dependencies (checked: smsc.go/
 # main.go/web.go only import stdlib), and cross-compiling cgo would need a
 # target-arch C toolchain, which this image doesn't have.

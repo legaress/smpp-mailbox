@@ -1,4 +1,9 @@
-.git
+# .git is deliberately NOT ignored: go build auto-stamps the binary with
+# vcs.revision/vcs.time/vcs.modified (see internal/web/web.go's
+# readBuildInfo, used by GET /api/status) by reading it, and it's only
+# ~1MB -- negligible build-context cost. It never reaches the final
+# image either way: the last Dockerfile stage only COPYs the compiled
+# binary out of the build stage, not the whole /app tree.
 smpp-sandbox
 .idea
 
