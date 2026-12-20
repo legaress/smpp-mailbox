@@ -1,4 +1,4 @@
-package smppmailbox
+package smppsandbox
 
 import (
 	"testing"

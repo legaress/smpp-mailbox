@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/legaress/smpp-mailbox"
-	"github.com/legaress/smpp-mailbox/internal/web"
+	"github.com/legaress/smpp-sandbox"
+	"github.com/legaress/smpp-sandbox/internal/web"
 )
 
 var wg sync.WaitGroup
@@ -22,7 +22,7 @@ func main() {
 	webPort := getPort("WEB_PORT", 12775)
 	failedSubmits := "true" == os.Getenv("FAILED_SUBMITS")
 
-	smsc := smppmailbox.NewSmsc(failedSubmits)
+	smsc := smppsandbox.NewSmsc(failedSubmits)
 	if ms := os.Getenv("DLR_DELAY_MS"); ms != "" {
 		n, err := strconv.Atoi(ms)
 		if err != nil || n < 0 {

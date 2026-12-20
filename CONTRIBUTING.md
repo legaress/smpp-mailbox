@@ -1,4 +1,4 @@
-# Contributing to smpp-mailbox
+# Contributing to smpp-sandbox
 
 Thanks for considering a contribution! This project is a small,
 zero-dependency SMPP simulator, and keeping it small and dependency-free is

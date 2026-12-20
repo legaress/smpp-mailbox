@@ -1,6 +1,6 @@
-# smpp-mailbox
+# smpp-sandbox
 
-[![Test](https://github.com/legaress/smpp-mailbox/actions/workflows/test.yml/badge.svg)](https://github.com/legaress/smpp-mailbox/actions/workflows/test.yml)
+[![Test](https://github.com/legaress/smpp-sandbox/actions/workflows/test.yml/badge.svg)](https://github.com/legaress/smpp-sandbox/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![Go](https://img.shields.io/badge/go-1.27%2B-00ADD8?logo=go&logoColor=white)](./go.mod)
 
@@ -13,13 +13,13 @@ of [ukarim/smscsim](https://github.com/ukarim/smscsim) -- see
 ## Quick start
 
 ```sh
-docker run -p 2775:2775 -p 12775:12775 legaress/smpp-mailbox
+docker run -p 2775:2775 -p 12775:12775 legaress/smpp-sandbox
 ```
 
 or from source (Go 1.27+):
 
 ```sh
-go build -o smpp-mailbox ./cmd/smpp-mailbox && ./smpp-mailbox
+go build -o smpp-sandbox ./cmd/smpp-sandbox && ./smpp-sandbox
 ```
 
 Point your SMPP client at `localhost:2775`, then open

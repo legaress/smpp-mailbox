@@ -11,7 +11,7 @@ supported with security fixes.
 Please **do not** open a public GitHub issue for security vulnerabilities.
 
 Instead, use
-[GitHub's private vulnerability reporting](https://github.com/legaress/smpp-mailbox/security/advisories/new)
+[GitHub's private vulnerability reporting](https://github.com/legaress/smpp-sandbox/security/advisories/new)
 for this repository (Security tab → "Report a vulnerability"). This opens a
 private advisory visible only to the maintainer until a fix is ready.
 
@@ -27,7 +27,7 @@ infrastructure, severity will be assessed with that context in mind.
 
 ## Scope note
 
-`smpp-mailbox` is a test/simulation tool, not a production SMPP gateway. It is
+`smpp-sandbox` is a test/simulation tool, not a production SMPP gateway. It is
 not designed to be exposed to untrusted networks. If you are running it on
 a public-facing host, treat that as your own responsibility rather than a
 vulnerability in the project.

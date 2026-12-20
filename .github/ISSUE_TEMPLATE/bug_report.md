@@ -17,7 +17,7 @@ snippet involved (bind type, submit_sm parameters, env vars set, etc).
 What you expected to happen instead.
 
 **Environment**
-- smpp-mailbox version/commit (or Docker image tag):
+- smpp-sandbox version/commit (or Docker image tag):
 - How you're running it (binary / Docker):
 - SMPP client library, if relevant:
 - OS:

@@ -11,7 +11,7 @@ import (
 	"os"
 	"sync"
 
-	"github.com/legaress/smpp-mailbox"
+	"github.com/legaress/smpp-sandbox"
 )
 
 // FAVICON_DATA_URI is a tiny inline speech-bubble SVG (U+1F4AC), percent-
@@ -132,7 +132,7 @@ const THEME_SCRIPT = `
 <script>
 (function () {
   try {
-    var saved = localStorage.getItem('smpp-mailbox-theme');
+    var saved = localStorage.getItem('smpp-sandbox-theme');
     if (saved) document.documentElement.setAttribute('data-theme', saved);
   } catch (e) {}
 })();
@@ -141,7 +141,7 @@ function toggleTheme() {
   var isDark = cur === 'dark' || (!cur && window.matchMedia('(prefers-color-scheme: dark)').matches);
   var next = isDark ? 'light' : 'dark';
   document.documentElement.setAttribute('data-theme', next);
-  try { localStorage.setItem('smpp-mailbox-theme', next); } catch (e) {}
+  try { localStorage.setItem('smpp-sandbox-theme', next); } catch (e) {}
   var btn = document.getElementById('themeToggle');
   if (btn) btn.textContent = next === 'dark' ? '☀️' : '🌙';
 }
@@ -161,7 +161,7 @@ const MESSAGES_PAGE_TPL = `
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" href="{{ .Favicon }}">
-  <title>smpp-mailbox — sent messages</title>
+  <title>smpp-sandbox — sent messages</title>
   <style>
     {{ .Style }}
     .toolbar { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
@@ -352,7 +352,7 @@ const MO_PAGE_TPL = `
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" href="{{ .Favicon }}">
-  <title>smpp-mailbox — send MO</title>
+  <title>smpp-sandbox — send MO</title>
   <style>
     {{ .Style }}
     form { margin: 10px auto 0; }
@@ -393,7 +393,7 @@ const MO_PAGE_TPL = `
 
     <label for="system_id">System ID</label>
     {{ if not .SystemIds }}
-    <sub class="error">No smpp sessions found. At least one smpp client should connect to smpp-mailbox</sub>
+    <sub class="error">No smpp sessions found. At least one smpp client should connect to smpp-sandbox</sub>
     {{ end }}
     <select id="system_id" name="system_id">
     {{ range $systemId := .SystemIds }}
@@ -419,7 +419,7 @@ const MO_PAGE_TPL = `
 `
 
 type Server struct {
-	Smsc *smppmailbox.Smsc
+	Smsc *smppsandbox.Smsc
 }
 
 type messagesTplVars struct {
@@ -439,7 +439,7 @@ type moTplVars struct {
 	Recipient    string
 }
 
-func NewServer(smsc *smppmailbox.Smsc) Server {
+func NewServer(smsc *smppsandbox.Smsc) Server {
 	return Server{smsc}
 }
 
@@ -496,14 +496,14 @@ func messagesPageHandler() func(http.ResponseWriter, *http.Request) {
 	}
 }
 
-func apiMessagesHandler(smsc *smppmailbox.Smsc) func(http.ResponseWriter, *http.Request) {
+func apiMessagesHandler(smsc *smppsandbox.Smsc) func(http.ResponseWriter, *http.Request) {
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
 			w.Header().Set("Content-Type", "application/json")
 			msgs := smsc.Outbox.List()
 			if msgs == nil {
-				msgs = []smppmailbox.SentMessage{}
+				msgs = []smppsandbox.SentMessage{}
 			}
 			if err := json.NewEncoder(w).Encode(msgs); err != nil {
 				slog.Warn("error encoding /api/messages response", "error", err)
@@ -518,7 +518,7 @@ func apiMessagesHandler(smsc *smppmailbox.Smsc) func(http.ResponseWriter, *http.
 	}
 }
 
-func moPageHandler(smsc *smppmailbox.Smsc) func(http.ResponseWriter, *http.Request) {
+func moPageHandler(smsc *smppsandbox.Smsc) func(http.ResponseWriter, *http.Request) {
 	if smsc == nil {
 		slog.Error("nil Smsc provided to web handler")
 		os.Exit(1)
@@ -587,7 +587,7 @@ type apiMoResponse struct {
 
 // apiMoHandler lets a test or script inject an MO message without
 // driving the HTML form -- the automatable counterpart to the /mo page.
-func apiMoHandler(smsc *smppmailbox.Smsc) func(http.ResponseWriter, *http.Request) {
+func apiMoHandler(smsc *smppsandbox.Smsc) func(http.ResponseWriter, *http.Request) {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method != http.MethodPost {
