@@ -187,7 +187,7 @@ document.addEventListener('alpine:init', () => {
       }));
     },
     // Mirrors Mailpit: an unread count in the tab title, and a red
-    // badge drawn over the speech-bubble favicon -- both computed from
+    // badge drawn over the envelope favicon -- both computed from
     // the same per-browser readIds set, no server round trip needed.
     // Runs continuously regardless of which view is showing (see the
     // module comment above), so the badge/title never go stale or
@@ -196,13 +196,27 @@ document.addEventListener('alpine:init', () => {
       const count = this.unreadCount;
       document.title = (count > 0 ? '(' + (count > 99 ? '99+' : count) + ') ' : '') + 'SMPP Sandbox';
       try {
+        // The icon's shape has exactly one source of truth: web.go's
+        // FAVICON_DATA_URI, rendered server-side into the <link>'s
+        // initial href. Load *that* into an Image and draw it, rather
+        // than duplicating its path data here -- captured once, before
+        // this function's own badge-drawing ever overwrites the href
+        // below, and cached on the store so later calls (the badge
+        // changing on markRead/refresh) reuse the same pristine source
+        // instead of re-reading an already-badged href.
+        if (!this._faviconImg) {
+          this._faviconImg = new Image();
+          this._faviconImg.src = document.getElementById('favicon').href;
+        }
+        if (!this._faviconImg.complete) {
+          this._faviconImg.onload = () => this.updateFavicon();
+          return;
+        }
         const canvas = document.createElement('canvas');
         canvas.width = 64;
         canvas.height = 64;
         const ctx = canvas.getContext('2d');
-        ctx.font = '56px serif';
-        ctx.textBaseline = 'top';
-        ctx.fillText('\u{1F4AC}', 0, 2);
+        ctx.drawImage(this._faviconImg, 0, 0, 64, 64);
         if (count > 0) {
           ctx.beginPath();
           ctx.arc(47, 17, 17, 0, Math.PI * 2);

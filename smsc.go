@@ -109,6 +109,14 @@ type Smsc struct {
 	Sessions      sync.Map
 	FailedSubmits bool
 
+	// ListenAddr is set by Listen once the SMPP port is actually bound
+	// (e.g. "[::]:2775", or a real port in place of "0" for an ephemeral
+	// bind). Exists so a caller that only has the Smsc value -- the web
+	// UI's /api/status handler, in particular -- can report which
+	// address it's listening on without main.go having to thread the
+	// port through separately.
+	ListenAddr string
+
 	// Outbox captures every submit_sm this Smsc has handled, for the web
 	// UI's "sent messages" view (and /api/messages for scripted tests) --
 	// the SMPP client's point of view is otherwise invisible once an SMSC
@@ -165,7 +173,11 @@ func NewSmsc(failedSubmits bool) *Smsc {
 // one, say -- can read it back from the returned net.Listener's Addr()
 // before calling Serve.
 func (smsc *Smsc) Listen(addr string) (net.Listener, error) {
-	return net.Listen("tcp", addr)
+	ln, err := net.Listen("tcp", addr)
+	if err == nil {
+		smsc.ListenAddr = ln.Addr().String()
+	}
+	return ln, err
 }
 
 // Serve accepts connections on ln, one goroutine per connection, until

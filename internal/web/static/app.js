@@ -12,11 +12,35 @@
 document.addEventListener('alpine:init', () => {
   Alpine.data('appShell', () => ({
     view: location.pathname === '/mo' ? 'mo' : 'messages',
+    statusOpen: false,
+    statusData: null,
+    statusError: null,
     init() {
       window.addEventListener('popstate', () => {
         this.view = location.pathname === '/mo' ? 'mo' : 'messages';
         this.focusView(this.view);
       });
+    },
+    // /api/status is read-only and barely changes between opens, so this
+    // fetches on demand rather than joining the inbox store's continuous
+    // refresh() polling loop -- there's nothing here worth polling for.
+    async openStatus() {
+      this.statusOpen = true;
+      this.statusError = null;
+      Alpine.nextTick(() => {
+        const heading = document.getElementById('statusHeading');
+        if (heading) heading.focus({ preventScroll: true });
+      });
+      try {
+        const res = await fetch('/api/status');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        this.statusData = await res.json();
+      } catch (e) {
+        this.statusError = 'Could not load status: ' + e.message;
+      }
+    },
+    closeStatus() {
+      this.statusOpen = false;
     },
     // A nav link keeps a real href (so opening in a new tab, reloading,
     // or a no-JS fallback all still work); a plain click just swaps the
@@ -52,7 +76,10 @@ document.addEventListener('alpine:init', () => {
     onKeydown(e) {
       const typing = ['input', 'textarea', 'select'].includes((e.target.tagName || '').toLowerCase());
       if (e.key === 'Escape') {
-        if (Alpine.store('inbox').detailMsg) {
+        if (this.statusOpen) {
+          this.closeStatus();
+          e.preventDefault();
+        } else if (Alpine.store('inbox').detailMsg) {
           Alpine.store('inbox').closeDetail();
           e.preventDefault();
         }

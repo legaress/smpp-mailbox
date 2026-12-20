@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -46,6 +48,12 @@ const FAVICON_DATA_URI = `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/200
 
 type Server struct {
 	Smsc *smppsandbox.Smsc
+
+	// ListenAddr is set by Serve once the web port is actually bound, the
+	// same way Smsc.ListenAddr is -- read by apiStatusHandler so /api/
+	// status can report it without main.go threading the port through
+	// separately.
+	ListenAddr string
 }
 
 type appTplVars struct {
@@ -60,7 +68,7 @@ type appTplVars struct {
 }
 
 func NewServer(smsc *smppsandbox.Smsc) Server {
-	return Server{smsc}
+	return Server{Smsc: smsc}
 }
 
 // noStoreHandler forces every /static/ response to skip the browser
@@ -83,6 +91,7 @@ func (webServer *Server) mux() *http.ServeMux {
 	mux.HandleFunc("/api/messages", apiMessagesHandler(webServer.Smsc))
 	mux.HandleFunc("/api/mo", apiMoHandler(webServer.Smsc))
 	mux.HandleFunc("/api/reset", apiResetHandler(webServer.Smsc))
+	mux.HandleFunc("/api/status", apiStatusHandler(webServer))
 	mux.Handle("/static/", noStoreHandler(http.FileServerFS(staticFS)))
 	return mux
 }
@@ -92,6 +101,7 @@ func (webServer *Server) mux() *http.ServeMux {
 // bind the port itself and know it succeeded before printing a "ready"
 // banner.
 func (webServer *Server) Serve(ln net.Listener) {
+	webServer.ListenAddr = ln.Addr().String()
 	if err := http.Serve(ln, webServer.mux()); err != nil {
 		slog.Error("web server stopped", "error", err)
 	}
@@ -280,6 +290,86 @@ func apiResetHandler(smsc *smppsandbox.Smsc) func(http.ResponseWriter, *http.Req
 			FailedBinds:           smsc.FailedBinds,
 			DLRDelayMs:            smsc.DLRDelay.Milliseconds(),
 			EnquireLinkIntervalMs: smsc.EnquireLinkInterval.Milliseconds(),
+		})
+	}
+}
+
+type apiStatusResponse struct {
+	Version               string `json:"version"`
+	Commit                string `json:"commit"`
+	BuiltAt               string `json:"built_at"`
+	Dirty                 bool   `json:"dirty"`
+	GoVersion             string `json:"go_version"`
+	FailedSubmits         bool   `json:"failed_submits"`
+	FailedBinds           bool   `json:"failed_binds"`
+	DLRDelayMs            int64  `json:"dlr_delay_ms"`
+	EnquireLinkIntervalMs int64  `json:"enquire_link_interval_ms"`
+	SmscAddr              string `json:"smsc_addr"`
+	WebAddr               string `json:"web_addr"`
+	BoundSessions         int    `json:"bound_sessions"`
+}
+
+// buildInfo is read once (not per-request -- it's fixed for the life of
+// the process) from runtime/debug.ReadBuildInfo, which Go populates with
+// the VCS revision/time/dirty-flag automatically for any binary built
+// inside a git checkout, no -ldflags/-X injection or CI step required.
+// Main.Version is itself a pseudo-version derived from the repo's tags
+// (e.g. "v0.1.1-0.20261220141615-315e671fd7e4+dirty") when there's no
+// exact tag on HEAD.
+type buildInfo struct {
+	Version   string
+	Commit    string
+	BuiltAt   string
+	Dirty     bool
+	GoVersion string
+}
+
+func readBuildInfo() buildInfo {
+	info := buildInfo{GoVersion: runtime.Version()}
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return info
+	}
+	info.Version = bi.Main.Version
+	for _, s := range bi.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			// Full hash, not truncated: the status panel links to
+			// github.com/legaress/smpp-sandbox/commit/<this>, which
+			// needs the whole thing -- it only displays a short prefix.
+			info.Commit = s.Value
+		case "vcs.time":
+			info.BuiltAt = s.Value
+		case "vcs.modified":
+			info.Dirty = s.Value == "true"
+		}
+	}
+	return info
+}
+
+// apiStatusHandler is read-only -- unlike apiResetHandler, it never
+// mutates Smsc -- so it's safe to poll from the UI without side effects.
+// It exists for the web UI's status panel and for anyone scripting
+// against the sandbox who wants to confirm which build/config they're
+// actually talking to before relying on its behavior.
+func apiStatusHandler(webServer *Server) func(http.ResponseWriter, *http.Request) {
+	bi := readBuildInfo()
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		smsc := webServer.Smsc
+		writeJSON(w, apiStatusResponse{
+			Version:               bi.Version,
+			Commit:                bi.Commit,
+			BuiltAt:               bi.BuiltAt,
+			Dirty:                 bi.Dirty,
+			GoVersion:             bi.GoVersion,
+			FailedSubmits:         smsc.FailedSubmits,
+			FailedBinds:           smsc.FailedBinds,
+			DLRDelayMs:            smsc.DLRDelay.Milliseconds(),
+			EnquireLinkIntervalMs: smsc.EnquireLinkInterval.Milliseconds(),
+			SmscAddr:              smsc.ListenAddr,
+			WebAddr:               webServer.ListenAddr,
+			BoundSessions:         len(smsc.BoundSystemIds()),
 		})
 	}
 }

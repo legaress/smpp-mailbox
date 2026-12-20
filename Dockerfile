@@ -37,14 +37,22 @@ COPY --from=build /app/smpp-sandbox /app/smpp-sandbox
 
 EXPOSE 2775 12775
 
-# dev.dozzle.icon / io.artifacthub.package.logo-url: there's no single OCI-
-# standard "icon" annotation, so both conventions get the same data URI --
-# an envelope + broadcast-waves SVG (not the web UI's FAVICON_DATA_URI,
-# which stays a plain speech-bubble emoji for the browser tab; this one is
-# only for tools that list/display the image itself, e.g. Dozzle's sidebar
-# or an Artifact Hub card).
-LABEL dev.dozzle.icon="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNiAyMiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMjk2OWM5IiBzdHJva2Utd2lkdGg9IjEuOCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj4KICA8IS0tIGVudmVsb3BlIChUYWJsZXIgIm1haWwiIGljb24sIHNocnVuay9zaGlmdGVkKSAtLT4KICA8ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgtMiwyLjUpIHNjYWxlKDAuODQpIj4KICAgIDxwYXRoIGQ9Ik0zIDdhMiAyIDAgMCAxIDIgLTJoMTRhMiAyIDAgMCAxIDIgMnYxMGEyIDIgMCAwIDEgLTIgMmgtMTRhMiAyIDAgMCAxIC0yIC0ydi0xMHoiLz4KICAgIDxwYXRoIGQ9Ik0zIDdsOSA2bDkgLTYiLz4KICA8L2c+CiAgPCEtLSBicm9hZGNhc3Qgd2F2ZXMgKFRhYmxlciAicnNzIiBpY29uLCBzaHJ1bmsgaW50byB0b3AtcmlnaHQgY29ybmVyKSAtLT4KICA8ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSg4LjUsLTIuNSkgc2NhbGUoMC41NSkiPgogICAgPHBhdGggZD0iTTQgNGExNiAxNiAwIDAgMSAxNiAxNiIvPgogICAgPHBhdGggZD0iTTQgMTFhOSA5IDAgMCAxIDkgOSIvPgogICAgPGNpcmNsZSBjeD0iNSIgY3k9IjE5IiByPSIxLjMiIGZpbGw9IiMyOTY5YzkiIHN0cm9rZT0ibm9uZSIvPgogIDwvZz4KPC9zdmc+Cg==" \
-      io.artifacthub.package.logo-url="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNiAyMiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMjk2OWM5IiBzdHJva2Utd2lkdGg9IjEuOCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj4KICA8IS0tIGVudmVsb3BlIChUYWJsZXIgIm1haWwiIGljb24sIHNocnVuay9zaGlmdGVkKSAtLT4KICA8ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgtMiwyLjUpIHNjYWxlKDAuODQpIj4KICAgIDxwYXRoIGQ9Ik0zIDdhMiAyIDAgMCAxIDIgLTJoMTRhMiAyIDAgMCAxIDIgMnYxMGEyIDIgMCAwIDEgLTIgMmgtMTRhMiAyIDAgMCAxIC0yIC0ydi0xMHoiLz4KICAgIDxwYXRoIGQ9Ik0zIDdsOSA2bDkgLTYiLz4KICA8L2c+CiAgPCEtLSBicm9hZGNhc3Qgd2F2ZXMgKFRhYmxlciAicnNzIiBpY29uLCBzaHJ1bmsgaW50byB0b3AtcmlnaHQgY29ybmVyKSAtLT4KICA8ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSg4LjUsLTIuNSkgc2NhbGUoMC41NSkiPgogICAgPHBhdGggZD0iTTQgNGExNiAxNiAwIDAgMSAxNiAxNiIvPgogICAgPHBhdGggZD0iTTQgMTFhOSA5IDAgMCAxIDkgOSIvPgogICAgPGNpcmNsZSBjeD0iNSIgY3k9IjE5IiByPSIxLjMiIGZpbGw9IiMyOTY5YzkiIHN0cm9rZT0ibm9uZSIvPgogIDwvZz4KPC9zdmc+Cg=="
+# ICON_DATA_URI is the one place this icon's bytes are written -- both
+# labels below just reference $ICON_DATA_URI instead of each carrying
+# their own copy of the same base64 blob. (It still can't be the *same*
+# source as the web UI's FAVICON_DATA_URI in web.go: a Dockerfile ARG
+# default can't read another language's source file, so the two stay
+# two separately-maintained literals -- this only removes the
+# duplication within the Dockerfile itself.)
+#
+# dev.dozzle.icon / io.artifacthub.package.logo-url: there's no single
+# OCI-standard "icon" annotation, so both conventions get it. It's an
+# envelope + broadcast-waves SVG, not the web UI's favicon (a plain
+# envelope, no waves) -- this one is only for tools that list/display
+# the image itself, e.g. Dozzle's sidebar or an Artifact Hub card.
+ARG ICON_DATA_URI="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNiAyMiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMjk2OWM5IiBzdHJva2Utd2lkdGg9IjEuOCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj4KICA8IS0tIGVudmVsb3BlIChUYWJsZXIgIm1haWwiIGljb24sIHNocnVuay9zaGlmdGVkKSAtLT4KICA8ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgtMiwyLjUpIHNjYWxlKDAuODQpIj4KICAgIDxwYXRoIGQ9Ik0zIDdhMiAyIDAgMCAxIDIgLTJoMTRhMiAyIDAgMCAxIDIgMnYxMGEyIDIgMCAwIDEgLTIgMmgtMTRhMiAyIDAgMCAxIC0yIC0ydi0xMHoiLz4KICAgIDxwYXRoIGQ9Ik0zIDdsOSA2bDkgLTYiLz4KICA8L2c+CiAgPCEtLSBicm9hZGNhc3Qgd2F2ZXMgKFRhYmxlciAicnNzIiBpY29uLCBzaHJ1bmsgaW50byB0b3AtcmlnaHQgY29ybmVyKSAtLT4KICA8ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSg4LjUsLTIuNSkgc2NhbGUoMC41NSkiPgogICAgPHBhdGggZD0iTTQgNGExNiAxNiAwIDAgMSAxNiAxNiIvPgogICAgPHBhdGggZD0iTTQgMTFhOSA5IDAgMCAxIDkgOSIvPgogICAgPGNpcmNsZSBjeD0iNSIgY3k9IjE5IiByPSIxLjMiIGZpbGw9IiMyOTY5YzkiIHN0cm9rZT0ibm9uZSIvPgogIDwvZz4KPC9zdmc+Cg=="
+LABEL dev.dozzle.icon="$ICON_DATA_URI" \
+      io.artifacthub.package.logo-url="$ICON_DATA_URI"
 
 # Exec form, not shell form: distroless/static has no shell to parse a
 # string command. Calls the binary's own "healthcheck" subcommand (see

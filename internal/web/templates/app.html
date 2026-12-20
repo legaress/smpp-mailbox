@@ -15,6 +15,7 @@
 </head>
 <body x-data="appShell()" @keydown.window="onKeydown($event)">
 <nav>
+  <span class="brand">{{ template "icon-brand" }}<span class="brand-text">SMPP Sandbox</span></span>
   <div class="links">
     <a href="/" :class="{ active: view === 'messages' }" @click="go($event, 'messages', '/')">{{ template "icon-message-square" }}<span class="nav-text">Messages</span></a>
     <a href="/mo" :class="{ active: view === 'mo' }" @click="go($event, 'mo', '/mo')">{{ template "icon-smartphone" }}<span class="nav-text">Send MO</span></a>
@@ -30,13 +31,68 @@
       <button type="button" class="pager-btn" @click="$store.inbox.nextPage()" :disabled="$store.inbox.page >= $store.inbox.totalPages" aria-label="Next page">{{ template "icon-chevron-right" }}</button>
     </div>
   </div>
-  <button id="themeToggle" type="button" @click="$store.theme.toggle()"
-          :title="$store.theme.value === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'"
-          :aria-label="$store.theme.value === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'">
-    <template x-if="$store.theme.value === 'dark'">{{ template "icon-sun" }}</template>
-    <template x-if="$store.theme.value !== 'dark'">{{ template "icon-moon" }}</template>
-  </button>
+  <div class="nav-icon-btns">
+    <button type="button" class="nav-icon-btn" @click="openStatus()" title="Status" aria-label="Status">{{ template "icon-info-circle" }}</button>
+    <button id="themeToggle" type="button" class="nav-icon-btn" @click="$store.theme.toggle()"
+            :title="$store.theme.value === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'"
+            :aria-label="$store.theme.value === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'">
+      <template x-if="$store.theme.value === 'dark'">{{ template "icon-sun" }}</template>
+      <template x-if="$store.theme.value !== 'dark'">{{ template "icon-moon" }}</template>
+    </button>
+  </div>
 </nav>
+
+<!-- Status panel: reachable from any view (see app.js openStatus/closeStatus),
+     so it's a real overlay rather than swapping #container's content like
+     the message detail view does. -->
+<div class="status-backdrop" x-show="statusOpen" x-cloak @click.self="closeStatus()">
+  <template x-if="statusOpen">
+    <div class="status-panel" role="dialog" aria-modal="true" aria-labelledby="statusHeading">
+      <button type="button" class="close-btn" @click="closeStatus()" aria-label="Close">{{ template "icon-x" }}</button>
+      <h2 id="statusHeading" tabindex="-1">{{ template "icon-info-circle" }} Status</h2>
+      <template x-if="statusError">
+        <p class="status-error" x-text="statusError"></p>
+      </template>
+      <template x-if="statusData">
+        <div>
+          <div class="status-section">
+            <h3>Build</h3>
+            <dl>
+              <dt>Version</dt><dd x-text="statusData.version || '(unknown)'"></dd>
+              <dt>Commit</dt>
+              <dd>
+                <template x-if="statusData.commit"><a :href="'https://github.com/legaress/smpp-sandbox/commit/' + statusData.commit" target="_blank" rel="noopener" x-text="statusData.commit.slice(0, 12)"></a></template>
+                <template x-if="!statusData.commit"><span>(unknown)</span></template>
+              </dd>
+              <dt>Built</dt><dd x-text="statusData.built_at || '(unknown)'"></dd>
+              <dt>Dirty</dt><dd x-text="statusData.dirty ? 'yes' : 'no'"></dd>
+              <dt>Go version</dt><dd x-text="statusData.go_version"></dd>
+              <dt>Repository</dt><dd><a href="https://github.com/legaress/smpp-sandbox" target="_blank" rel="noopener">github.com/legaress/smpp-sandbox</a></dd>
+            </dl>
+          </div>
+          <div class="status-section">
+            <h3>Runtime</h3>
+            <dl>
+              <dt>SMPP addr</dt><dd x-text="statusData.smsc_addr"></dd>
+              <dt>Web addr</dt><dd x-text="statusData.web_addr"></dd>
+              <dt>Bound sessions</dt><dd x-text="statusData.bound_sessions"></dd>
+            </dl>
+          </div>
+          <div class="status-section">
+            <h3>Config</h3>
+            <dl>
+              <dt>Failed submits</dt><dd x-text="statusData.failed_submits ? 'on' : 'off'"></dd>
+              <dt>Failed binds</dt><dd x-text="statusData.failed_binds ? 'on' : 'off'"></dd>
+              <dt>DLR delay</dt><dd x-text="statusData.dlr_delay_ms + ' ms'"></dd>
+              <dt>Enquire link</dt><dd x-text="statusData.enquire_link_interval_ms > 0 ? (statusData.enquire_link_interval_ms + ' ms') : 'disabled'"></dd>
+            </dl>
+          </div>
+        </div>
+      </template>
+    </div>
+  </template>
+</div>
+
 <div id="container">
 
   <!-- Messages view -->
