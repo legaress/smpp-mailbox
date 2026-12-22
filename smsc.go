@@ -62,14 +62,19 @@ const (
 
 // command status
 
+// CommandStatusType is an SMPP command_status value (the status field of
+// a PDU response, e.g. submit_sm_resp). Typed so FailedSubmitStatus can't
+// be confused with an unrelated uint32 (a command_id, say).
+type CommandStatusType uint32
+
 const (
-	STS_OK            = 0x00000000
-	STS_INV_CMD_LEN   = 0x00000002
-	STS_INVALID_CMD   = 0x00000003
-	STS_INV_BIND_STS  = 0x00000004
-	STS_ALREADY_BOUND = 0x00000005
-	STS_SYS_ERROR     = 0x00000008
-	STS_BINDFAIL      = 0x0000000D // ESME_RBINDFAIL
+	STS_OK            CommandStatusType = 0x00000000
+	STS_INV_CMD_LEN   CommandStatusType = 0x00000002
+	STS_INVALID_CMD   CommandStatusType = 0x00000003
+	STS_INV_BIND_STS  CommandStatusType = 0x00000004
+	STS_ALREADY_BOUND CommandStatusType = 0x00000005
+	STS_SYS_ERROR     CommandStatusType = 0x00000008
+	STS_BINDFAIL      CommandStatusType = 0x0000000D // ESME_RBINDFAIL
 )
 
 // data coding
@@ -149,6 +154,30 @@ type Smsc struct {
 	// handling anything to respond to. Zero or negative disables it;
 	// NewSmsc defaults it to 30s.
 	EnquireLinkInterval time.Duration
+
+	// SilentSubmits, when true, makes submit_sm/data_sm never get a
+	// response at all instead of being rejected -- simulating an SMSC
+	// that accepts the bind but hangs on a specific request, which is
+	// different from (and otherwise indistinguishable from, over the
+	// wire) a clean rejection. Governed by the same submitCount parity
+	// as FailedSubmits (see acceptOrRejectSubmission).
+	SilentSubmits bool
+
+	// FailedSubmitStatus is the command_status a rejected submit_sm/
+	// data_sm responds with when FailedSubmits is true. NewSmsc defaults
+	// it to STS_SYS_ERROR, matching this Smsc's behavior before this
+	// field existed.
+	FailedSubmitStatus CommandStatusType
+
+	// DLRStatus is the delivery receipt outcome ("DELIVRD", "EXPIRED",
+	// "UNDELIV", or "REJECTD") sent for every DLR-requesting submit this
+	// Smsc accepts, independent of FailedSubmits -- FailedSubmits only
+	// ever affects the submit_sm_resp/data_sm_resp for a rejected
+	// submit, and a DLR is only ever sent for an accepted one (see
+	// acceptOrRejectSubmission), so the two shouldn't be conflated: a
+	// submit can be accepted and still later report EXPIRED/REJECTD via
+	// its DLR. Empty (the default) keeps "DELIVRD" for every DLR.
+	DLRStatus string
 }
 
 // NewSmsc creates an Smsc ready for Listen+Serve (or Start). Embed it
@@ -163,6 +192,7 @@ func NewSmsc(failedSubmits bool) *Smsc {
 		FailedSubmits:       failedSubmits,
 		DLRDelay:            2 * time.Second,
 		EnquireLinkInterval: 30 * time.Second,
+		FailedSubmitStatus:  STS_SYS_ERROR,
 		Outbox:              NewOutbox(),
 	}
 }
@@ -301,25 +331,26 @@ func (smsc *Smsc) SendMoMessage(sender, recipient, message, systemId string) err
 // acceptOrRejectSubmission is the shared tail of submit_sm and data_sm
 // handling: both are "submit a message, maybe get a DLR" in everything
 // but wire format (data_sm just has fewer mandatory fields and no
-// short_message), so they share one FailedSubmits/Outbox/DLR path
-// instead of duplicating it. respCmdId is SUBMIT_SM_RESP or
+// short_message), so they share one FailedSubmits/SilentSubmits/Outbox/
+// DLR path instead of duplicating it. respCmdId is SUBMIT_SM_RESP or
 // DATA_SM_RESP -- the rejected case reuses it too, just with
-// STS_SYS_ERROR instead of STS_OK, same as a real SMSC would.
+// FailedSubmitStatus instead of STS_OK, same as a real SMSC would.
 func acceptOrRejectSubmission(smsc *Smsc, conn net.Conn, systemId string, seqNum, respCmdId uint32, srcAddr, destAddr string, registeredDlr byte, msgText, msgCoding string) []byte {
 	msgId := strconv.Itoa(rand.Int())
 
-	// rejectThis is based on an internal count of submissions this Smsc
-	// has seen, not the incoming PDU's own sequence_number: a client's
-	// sequence_number isn't necessarily "one more per submission" --
-	// some SMPP client libraries draw from the same counter for other
-	// PDUs too (e.g. the buffer allocated to receive each response), so
-	// "every even sequence_number" can end up never true (or always
-	// true) for a given client/session, independently of how many times
-	// it actually submitted something. Counting submissions ourselves
-	// is deterministic regardless of what the client does with its own
-	// sequence numbers.
+	// rejectThis/silenceThis are both based on an internal count of
+	// submissions this Smsc has seen, not the incoming PDU's own
+	// sequence_number: a client's sequence_number isn't necessarily "one
+	// more per submission" -- some SMPP client libraries draw from the
+	// same counter for other PDUs too (e.g. the buffer allocated to
+	// receive each response), so "every even sequence_number" can end up
+	// never true (or always true) for a given client/session,
+	// independently of how many times it actually submitted something.
+	// Counting submissions ourselves is deterministic regardless of what
+	// the client does with its own sequence numbers.
 	submitN := smsc.submitCount.Add(1)
 	rejectThis := smsc.FailedSubmits && submitN%2 == 0
+	silenceThis := smsc.SilentSubmits && submitN%2 == 0
 
 	outboxMsg := &SentMessage{
 		ID:           msgId,
@@ -337,8 +368,22 @@ func acceptOrRejectSubmission(smsc *Smsc, conn net.Conn, systemId string, seqNum
 	}
 	smsc.Outbox.Add(outboxMsg)
 
+	// silenceThis takes priority over rejectThis -- the point of
+	// SilentSubmits is simulating an SMSC that hangs instead of
+	// responding at all, so no submit_sm_resp/data_sm_resp goes out
+	// either way. Returning nil here relies on the same "respBytes ==
+	// nil means skip the write" guard handleSmppConnection's read loop
+	// already uses for enquire_link_resp/deliver_sm_resp.
+	if silenceThis {
+		return nil
+	}
+
 	if rejectThis {
-		return headerPDU(respCmdId, STS_SYS_ERROR, seqNum)
+		failStatus := smsc.FailedSubmitStatus
+		if failStatus == STS_OK {
+			failStatus = STS_SYS_ERROR
+		}
+		return headerPDU(respCmdId, failStatus, seqNum)
 	}
 
 	respBytes := stringBodyPDU(respCmdId, STS_OK, seqNum, msgId)
@@ -350,11 +395,8 @@ func acceptOrRejectSubmission(smsc *Smsc, conn net.Conn, systemId string, seqNum
 		go func() {
 			time.Sleep(dlrDelay)
 			now := time.Now()
-			dlr := deliveryReceiptPDU(destAddr, srcAddr, msgId, now, now, smsc.FailedSubmits)
-			dlrStatus := "delivered"
-			if smsc.FailedSubmits {
-				dlrStatus = "undeliverable"
-			}
+			dlr := deliveryReceiptPDU(destAddr, srcAddr, msgId, now, now, smsc.DLRStatus)
+			dlrStatus := dlrOutboxStatus(smsc.DLRStatus)
 			smsc.Outbox.UpdateDLR(msgId, dlrStatus, now)
 			if _, err := conn.Write(dlr); err != nil {
 				slog.Warn("error sending delivery receipt", "system_id", systemId, "error", err)
@@ -766,40 +808,71 @@ func runKeepalive(smsc *Smsc, conn net.Conn, systemId string, stop <-chan struct
 	}
 }
 
-func headerPDU(cmdId, cmdSts, seqNum uint32) []byte {
+func headerPDU(cmdId uint32, cmdSts CommandStatusType, seqNum uint32) []byte {
 	buf := make([]byte, 16)
 	binary.BigEndian.PutUint32(buf[0:], 16)
 	binary.BigEndian.PutUint32(buf[4:], cmdId)
-	binary.BigEndian.PutUint32(buf[8:], cmdSts)
+	binary.BigEndian.PutUint32(buf[8:], uint32(cmdSts))
 	binary.BigEndian.PutUint32(buf[12:], seqNum)
 	return buf
 }
 
-func stringBodyPDU(cmdId, cmdSts, seqNum uint32, body string) []byte {
+func stringBodyPDU(cmdId uint32, cmdSts CommandStatusType, seqNum uint32, body string) []byte {
 	cmdLen := 16 + len(body) + 1 // 16 for header + body length with null terminator
 	buf := make([]byte, 16)
 	binary.BigEndian.PutUint32(buf[0:], uint32(cmdLen))
 	binary.BigEndian.PutUint32(buf[4:], cmdId)
-	binary.BigEndian.PutUint32(buf[8:], cmdSts)
+	binary.BigEndian.PutUint32(buf[8:], uint32(cmdSts))
 	binary.BigEndian.PutUint32(buf[12:], seqNum)
 	buf = append(buf, body...)
 	buf = append(buf, "\x00"...)
 	return buf
 }
 
-const DLR_RECEIPT_FORMAT = "id:%s sub:001 dlvrd:001 submit date:%s done date:%s stat:DELIVRD err:000 Text:..."
-const DLR_RECEIPT_FORMAT_FAILED = "id:%s sub:001 dlvrd:000 submit date:%s done date:%s stat:UNDELIV err:069 Text:..."
+const DLR_RECEIPT_FORMAT = "id:%s sub:001 dlvrd:%s submit date:%s done date:%s stat:%s err:%s Text:..."
 
-func deliveryReceiptPDU(src, dst, msgId string, submitDate, doneDate time.Time, failedDeliv bool) []byte {
+// dlrOutcome is one row of the stat/message_state/err/dlvrd combination a
+// DLR reports for a given Smsc.DLRStatus value. "DELIVRD" (message_state
+// 2, SMPP 3.4's DELIVERED) is the default/zero-value outcome, matching
+// this Smsc's behavior before Smsc.DLRStatus existed.
+type dlrOutcome struct {
+	stat      string
+	msgState  byte
+	errCode   string
+	dlvrd     string
+	outboxSts string
+}
+
+var dlrOutcomes = map[string]dlrOutcome{
+	"DELIVRD": {"DELIVRD", 2, "000", "001", "delivered"},
+	"EXPIRED": {"EXPIRED", 3, "069", "000", "expired"},
+	"UNDELIV": {"UNDELIV", 5, "069", "000", "undeliverable"},
+	"REJECTD": {"REJECTD", 8, "069", "000", "rejected"},
+}
+
+func dlrOutcomeFor(dlrStatus string) dlrOutcome {
+	if outcome, ok := dlrOutcomes[dlrStatus]; ok {
+		return outcome
+	}
+	return dlrOutcomes["DELIVRD"]
+}
+
+// dlrOutboxStatus is the free-form status string SentMessage.DlrStatus
+// gets set to for the web UI/API, mirroring dlrOutcomeFor's stat but in
+// the outbox's existing lowercase vocabulary (see SentMessage.DlrStatus's
+// doc comment in outbox.go).
+func dlrOutboxStatus(dlrStatus string) string {
+	return dlrOutcomeFor(dlrStatus).outboxSts
+}
+
+// deliveryReceiptPDU builds a delivery receipt (DLR) for msgId. dlrStatus
+// is Smsc.DLRStatus ("DELIVRD", "EXPIRED", "UNDELIV", "REJECTD", or ""
+// which behaves like "DELIVRD") -- see dlrOutcomeFor.
+func deliveryReceiptPDU(src, dst, msgId string, submitDate, doneDate time.Time, dlrStatus string) []byte {
 	sbtDateFrmt := submitDate.Format("0601021504")
 	doneDateFrmt := doneDate.Format("0601021504")
-	dlrFmt := DLR_RECEIPT_FORMAT
-	msgState := []byte{2}
-	if failedDeliv {
-		dlrFmt = DLR_RECEIPT_FORMAT_FAILED
-		msgState = []byte{5}
-	}
-	deliveryReceipt := fmt.Sprintf(dlrFmt, msgId, sbtDateFrmt, doneDateFrmt)
+	outcome := dlrOutcomeFor(dlrStatus)
+	deliveryReceipt := fmt.Sprintf(DLR_RECEIPT_FORMAT, msgId, outcome.dlvrd, sbtDateFrmt, doneDateFrmt, outcome.stat, outcome.errCode)
 	var tlvs []TLV
 
 	// receipted_msg_id TLV
@@ -810,7 +883,7 @@ func deliveryReceiptPDU(src, dst, msgId string, submitDate, doneDate time.Time, 
 	tlvs = append(tlvs, receiptMsgId)
 
 	// message_state TLV
-	msgStateTlv := TLV{TLV_MESSAGE_STATE, 1, msgState}
+	msgStateTlv := TLV{TLV_MESSAGE_STATE, 1, []byte{outcome.msgState}}
 	tlvs = append(tlvs, msgStateTlv)
 
 	return deliverSmPDU(src, dst, []byte(deliveryReceipt), CODING_DEFAULT, newSeqNum(), 0x04, tlvs)

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -168,7 +169,7 @@ func TestFailedSubmitsRejectsEveryOtherSubmit(t *testing.T) {
 
 	for i, status := range statuses {
 		wantRejected := (i+1)%2 == 0 // 2nd and 4th submit, 1-indexed
-		gotRejected := status == STS_SYS_ERROR
+		gotRejected := status == uint32(STS_SYS_ERROR)
 		if gotRejected != wantRejected {
 			t.Errorf("submit %d: rejected=%v, want %v (status=0x%08x)", i+1, gotRejected, wantRejected, status)
 		}
@@ -476,7 +477,7 @@ func TestFailedBindsRejectsEveryOtherBind(t *testing.T) {
 
 	for i, status := range statuses {
 		wantRejected := (i+1)%2 == 0 // 2nd and 4th bind, 1-indexed
-		gotRejected := status == STS_BINDFAIL
+		gotRejected := status == uint32(STS_BINDFAIL)
 		if gotRejected != wantRejected {
 			t.Errorf("bind %d: rejected=%v, want %v (status=0x%08x)", i+1, gotRejected, wantRejected, status)
 		}
@@ -579,7 +580,7 @@ func TestDataSmWithMessagePayload(t *testing.T) {
 	if cmdId := binary.BigEndian.Uint32(resp[4:]); cmdId != DATA_SM_RESP {
 		t.Fatalf("expected DATA_SM_RESP, got command_id 0x%08x", cmdId)
 	}
-	if status := binary.BigEndian.Uint32(resp[8:]); status != STS_OK {
+	if status := binary.BigEndian.Uint32(resp[8:]); status != uint32(STS_OK) {
 		t.Fatalf("expected STS_OK, got 0x%08x", status)
 	}
 
@@ -638,10 +639,10 @@ func TestResetClearsStateAndDisconnectsSessions(t *testing.T) {
 		return binary.BigEndian.Uint32(resp[8:])
 	}
 
-	if status := bindAndSubmitStatus(1); status != STS_OK {
+	if status := bindAndSubmitStatus(1); status != uint32(STS_OK) {
 		t.Fatalf("submit 1: expected STS_OK, got 0x%08x", status)
 	}
-	if status := bindAndSubmitStatus(2); status != STS_SYS_ERROR {
+	if status := bindAndSubmitStatus(2); status != uint32(STS_SYS_ERROR) {
 		t.Fatalf("submit 2: expected rejected before reset, got 0x%08x", status)
 	}
 	if len(smsc.Outbox.List()) != 2 {
@@ -678,7 +679,162 @@ func TestResetClearsStateAndDisconnectsSessions(t *testing.T) {
 	// The parity counter should start over: the very next submit (on a
 	// fresh session) should be accepted again, not continue as if it
 	// were the 3rd submit overall.
-	if status := bindAndSubmitStatus(1); status != STS_OK {
+	if status := bindAndSubmitStatus(1); status != uint32(STS_OK) {
 		t.Fatalf("submit after reset: expected STS_OK (counter should restart), got 0x%08x", status)
 	}
+}
+
+// TestSilentSubmitsNeverResponds pins that SilentSubmits, like
+// FailedSubmits, alternates based on an internal submit count: every
+// other submit_sm gets no response at all (simulating an SMSC that
+// accepted the bind but hangs on this one request), while the others get
+// a normal submit_sm_resp.
+func TestSilentSubmitsNeverResponds(t *testing.T) {
+	smsc := NewSmsc(false)
+	smsc.SilentSubmits = true
+
+	body := buildSubmitSmBody(0x00, CODING_DEFAULT, []byte("hi"))
+
+	for i := 1; i <= 4; i++ {
+		server, client := net.Pipe()
+		done := make(chan struct{})
+		go func() {
+			handleSmppConnection(smsc, server)
+			close(done)
+		}()
+
+		client.Write(append(pduHeader(uint32(16+len(body)), SUBMIT_SM, 7), body...))
+
+		wantSilent := i%2 == 0
+		client.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		resp := make([]byte, 16)
+		_, err := io.ReadFull(client, resp)
+		if wantSilent && err == nil {
+			t.Errorf("submit %d: expected no response (silent), got one", i)
+		}
+		if !wantSilent && err != nil {
+			t.Errorf("submit %d: expected a normal submit_sm_resp, got error: %v", i, err)
+		}
+
+		client.Close()
+		<-done
+	}
+}
+
+// TestFailedSubmitStatusIsConfigurable pins that a rejected submit_sm
+// responds with Smsc.FailedSubmitStatus instead of the hardcoded
+// STS_SYS_ERROR this Smsc used before that field existed.
+func TestFailedSubmitStatusIsConfigurable(t *testing.T) {
+	smsc := NewSmsc(true)
+	smsc.FailedSubmitStatus = STS_INV_BIND_STS
+
+	body := buildSubmitSmBody(0x00, CODING_DEFAULT, []byte("hi"))
+
+	var statuses []uint32
+	for i := range 4 {
+		server, client := net.Pipe()
+		done := make(chan struct{})
+		go func() {
+			handleSmppConnection(smsc, server)
+			close(done)
+		}()
+
+		client.Write(append(pduHeader(uint32(16+len(body)), SUBMIT_SM, 7), body...))
+		client.SetReadDeadline(time.Now().Add(2 * time.Second))
+		resp := make([]byte, 16)
+		if _, err := io.ReadFull(client, resp); err != nil {
+			t.Fatalf("submit %d: no response: %v", i, err)
+		}
+		statuses = append(statuses, binary.BigEndian.Uint32(resp[8:]))
+		client.Close()
+		<-done
+	}
+
+	for i, status := range statuses {
+		wantRejected := (i+1)%2 == 0 // 2nd and 4th submit, 1-indexed
+		gotRejected := status == uint32(STS_INV_BIND_STS)
+		if gotRejected != wantRejected {
+			t.Errorf("submit %d: rejected=%v, want %v (status=0x%08x)", i+1, gotRejected, wantRejected, status)
+		}
+		if !gotRejected && status != uint32(STS_OK) {
+			t.Errorf("submit %d: expected STS_OK, got 0x%08x", i+1, status)
+		}
+	}
+}
+
+// TestDLRStatusIndependentOfFailedSubmits pins that Smsc.DLRStatus
+// decides a DLR's outcome independently of FailedSubmits -- a submit can
+// be accepted (FailedSubmits is false here) and still produce a DLR
+// reporting EXPIRED, not just the DELIVRD/UNDELIV binary this Smsc had
+// before DLRStatus existed.
+func TestDLRStatusIndependentOfFailedSubmits(t *testing.T) {
+	smsc := NewSmsc(false)
+	smsc.DLRDelay = 20 * time.Millisecond
+	smsc.DLRStatus = "EXPIRED"
+
+	body := []byte{
+		0x00,                  // service_type
+		0x00, 0x00, '1', 0x00, // source_addr_ton, npi, source_addr
+		0x00, 0x00, '2', 0x00, // dest_addr_ton, npi, destination_addr
+		0x00, 0x00, 0x00, // esm_class, protocol_id, priority_flag
+		0x00, // schedule_delivery_time
+		0x00, // validity_period
+		0x01, // registered_delivery
+		0x00, // replace_if_present_flag
+		0x00, // data_coding (default)
+		0x00, // sm_default_msg_id
+		0x00, // sm_length (empty short_message)
+	}
+
+	server, client := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		handleSmppConnection(smsc, server)
+		close(done)
+	}()
+	defer func() {
+		client.Close()
+		<-done
+	}()
+
+	client.Write(append(pduHeader(uint32(16+len(body)), SUBMIT_SM, 1), body...))
+	client.SetReadDeadline(time.Now().Add(2 * time.Second))
+	respHeader := make([]byte, 16)
+	if _, err := io.ReadFull(client, respHeader); err != nil {
+		t.Fatalf("no submit_sm_resp: %v", err)
+	}
+	if status := binary.BigEndian.Uint32(respHeader[8:]); status != uint32(STS_OK) {
+		t.Fatalf("expected submit to be accepted, got status 0x%08x", status)
+	}
+	// submit_sm_resp's body carries the message_id string, not just a
+	// 16-byte header -- drain it so it doesn't pollute the DLR read below.
+	respRest := make([]byte, binary.BigEndian.Uint32(respHeader[0:])-16)
+	if _, err := io.ReadFull(client, respRest); err != nil {
+		t.Fatalf("no submit_sm_resp body: %v", err)
+	}
+
+	// Read the DLR PDU off the pipe and check its stat: text directly,
+	// instead of only trusting the outbox's own mapped string.
+	dlrHeader := make([]byte, 16)
+	client.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.ReadFull(client, dlrHeader); err != nil {
+		t.Fatalf("no delivery receipt header: %v", err)
+	}
+	cmdLen := binary.BigEndian.Uint32(dlrHeader[0:])
+	rest := make([]byte, cmdLen-16)
+	if _, err := io.ReadFull(client, rest); err != nil {
+		t.Fatalf("no delivery receipt body: %v", err)
+	}
+	if !strings.Contains(string(rest), "stat:EXPIRED") {
+		t.Fatalf("expected delivery receipt to contain stat:EXPIRED, got %q", rest)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if got := smsc.Outbox.List()[0].DlrStatus; got == "expired" {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("dlr_status never reached 'expired', got %q", smsc.Outbox.List()[0].DlrStatus)
 }

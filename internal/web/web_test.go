@@ -159,7 +159,16 @@ func TestApiResetHandler(t *testing.T) {
 	// echo the resulting config back.
 	failedSubmits := true
 	dlrDelayMs := 5
-	body, _ := json.Marshal(apiResetRequest{FailedSubmits: &failedSubmits, DLRDelayMs: &dlrDelayMs})
+	silentSubmits := true
+	failedSubmitStatus := uint32(smppsandbox.STS_INV_BIND_STS)
+	dlrStatus := "EXPIRED"
+	body, _ := json.Marshal(apiResetRequest{
+		FailedSubmits:      &failedSubmits,
+		DLRDelayMs:         &dlrDelayMs,
+		SilentSubmits:      &silentSubmits,
+		FailedSubmitStatus: &failedSubmitStatus,
+		DLRStatus:          &dlrStatus,
+	})
 	req = httptest.NewRequest(http.MethodPost, "/api/reset", bytes.NewReader(body))
 	rec = httptest.NewRecorder()
 	handler(rec, req)
@@ -172,8 +181,14 @@ func TestApiResetHandler(t *testing.T) {
 	if !resp.FailedSubmits || resp.DLRDelayMs != 5 {
 		t.Fatalf("config body: unexpected response: %+v", resp)
 	}
+	if !resp.SilentSubmits || resp.FailedSubmitStatus != failedSubmitStatus || resp.DLRStatus != dlrStatus {
+		t.Fatalf("config body: unexpected response: %+v", resp)
+	}
 	if !smsc.FailedSubmits {
 		t.Fatalf("config body: Smsc.FailedSubmits not updated")
+	}
+	if !smsc.SilentSubmits || smsc.FailedSubmitStatus != smppsandbox.STS_INV_BIND_STS || smsc.DLRStatus != dlrStatus {
+		t.Fatalf("config body: Smsc.SilentSubmits/FailedSubmitStatus/DLRStatus not updated: %+v", smsc)
 	}
 
 	req = httptest.NewRequest(http.MethodPost, "/api/reset", bytes.NewReader([]byte("{not json")))
