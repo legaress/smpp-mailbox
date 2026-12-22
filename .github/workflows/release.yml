@@ -80,6 +80,14 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout
+        # gh release create --generate-notes needs a git repository to
+        # diff commit history against the previous tag -- this job
+        # otherwise only downloads build artifacts, with no checkout.
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
       - name: Download all built binaries
         uses: actions/download-artifact@v8
         with:
