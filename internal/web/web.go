@@ -230,10 +230,13 @@ func apiMoHandler(smsc *smppsandbox.Smsc) func(http.ResponseWriter, *http.Reques
 // zero" (present with that value) -- an empty/absent body changes
 // nothing but still resets state (see apiResetHandler).
 type apiResetRequest struct {
-	FailedSubmits         *bool `json:"failed_submits"`
-	FailedBinds           *bool `json:"failed_binds"`
-	DLRDelayMs            *int  `json:"dlr_delay_ms"`
-	EnquireLinkIntervalMs *int  `json:"enquire_link_interval_ms"`
+	FailedSubmits         *bool   `json:"failed_submits"`
+	FailedBinds           *bool   `json:"failed_binds"`
+	DLRDelayMs            *int    `json:"dlr_delay_ms"`
+	EnquireLinkIntervalMs *int    `json:"enquire_link_interval_ms"`
+	SilentSubmits         *bool   `json:"silent_submits"`
+	FailedSubmitStatus    *uint32 `json:"failed_submit_status"`
+	DLRStatus             *string `json:"dlr_status"`
 }
 
 type apiResetResponse struct {
@@ -243,6 +246,9 @@ type apiResetResponse struct {
 	FailedBinds           bool   `json:"failed_binds"`
 	DLRDelayMs            int64  `json:"dlr_delay_ms"`
 	EnquireLinkIntervalMs int64  `json:"enquire_link_interval_ms"`
+	SilentSubmits         bool   `json:"silent_submits"`
+	FailedSubmitStatus    uint32 `json:"failed_submit_status"`
+	DLRStatus             string `json:"dlr_status"`
 }
 
 // apiResetHandler clears all state Smsc has accumulated (see Smsc.Reset)
@@ -281,6 +287,15 @@ func apiResetHandler(smsc *smppsandbox.Smsc) func(http.ResponseWriter, *http.Req
 		if req.EnquireLinkIntervalMs != nil {
 			smsc.EnquireLinkInterval = time.Duration(*req.EnquireLinkIntervalMs) * time.Millisecond
 		}
+		if req.SilentSubmits != nil {
+			smsc.SilentSubmits = *req.SilentSubmits
+		}
+		if req.FailedSubmitStatus != nil {
+			smsc.FailedSubmitStatus = smppsandbox.CommandStatusType(*req.FailedSubmitStatus)
+		}
+		if req.DLRStatus != nil {
+			smsc.DLRStatus = *req.DLRStatus
+		}
 
 		smsc.Reset()
 
@@ -290,6 +305,9 @@ func apiResetHandler(smsc *smppsandbox.Smsc) func(http.ResponseWriter, *http.Req
 			FailedBinds:           smsc.FailedBinds,
 			DLRDelayMs:            smsc.DLRDelay.Milliseconds(),
 			EnquireLinkIntervalMs: smsc.EnquireLinkInterval.Milliseconds(),
+			SilentSubmits:         smsc.SilentSubmits,
+			FailedSubmitStatus:    uint32(smsc.FailedSubmitStatus),
+			DLRStatus:             smsc.DLRStatus,
 		})
 	}
 }
@@ -304,6 +322,9 @@ type apiStatusResponse struct {
 	FailedBinds           bool   `json:"failed_binds"`
 	DLRDelayMs            int64  `json:"dlr_delay_ms"`
 	EnquireLinkIntervalMs int64  `json:"enquire_link_interval_ms"`
+	SilentSubmits         bool   `json:"silent_submits"`
+	FailedSubmitStatus    uint32 `json:"failed_submit_status"`
+	DLRStatus             string `json:"dlr_status"`
 	SmscAddr              string `json:"smsc_addr"`
 	WebAddr               string `json:"web_addr"`
 	BoundSessions         int    `json:"bound_sessions"`
@@ -367,6 +388,9 @@ func apiStatusHandler(webServer *Server) func(http.ResponseWriter, *http.Request
 			FailedBinds:           smsc.FailedBinds,
 			DLRDelayMs:            smsc.DLRDelay.Milliseconds(),
 			EnquireLinkIntervalMs: smsc.EnquireLinkInterval.Milliseconds(),
+			SilentSubmits:         smsc.SilentSubmits,
+			FailedSubmitStatus:    uint32(smsc.FailedSubmitStatus),
+			DLRStatus:             smsc.DLRStatus,
 			SmscAddr:              smsc.ListenAddr,
 			WebAddr:               webServer.ListenAddr,
 			BoundSessions:         len(smsc.BoundSystemIds()),

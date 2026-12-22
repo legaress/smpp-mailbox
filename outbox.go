@@ -18,7 +18,7 @@ type SentMessage struct {
 	Coding       string     `json:"coding"` // "default" or "ucs2"
 	Rejected     bool       `json:"rejected"`
 	DlrRequested bool       `json:"dlr_requested"`
-	DlrStatus    string     `json:"dlr_status"` // "", "pending", "delivered", "undeliverable"
+	DlrStatus    string     `json:"dlr_status"` // "", "pending", "delivered", "expired", "undeliverable", "rejected"
 	DlrTime      *time.Time `json:"dlr_time,omitempty"`
 }
 
